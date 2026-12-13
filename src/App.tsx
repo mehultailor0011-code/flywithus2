@@ -3,7 +3,13 @@ import type { FormEvent } from 'react'
 import './App.css'
 import { supabase } from './lib/supabase'
 import { sha256 } from './lib/parsers'
-import { cashDenominations, denominationCountsToPaise, formatPaise, rupeesToPaise } from './lib/money'
+import {
+  cashDenominations,
+  cashShortExcessPaise,
+  denominationCountsToPaise,
+  formatPaise,
+  rupeesToPaise,
+} from './lib/money'
 import { matchPlatformOrder } from './lib/match'
 import { exportCsv } from './lib/exportCsv'
 import { channelFromRegister, normalizeSavedReports, parseMoneyToPaise, parseReport, reportLabel } from './lib/imports'
@@ -963,11 +969,14 @@ function Tally({ imports }: { imports: ParsedReport[] }) {
       ? importedFieldAmount(selectedModeRows.get(outlet)!, 'POS (Cash)')
       : null,
   ]))
+  const outletsWithUnreportedExpenses = availableOutlets.filter((outlet) =>
+    cashSales.get(outlet) !== null && expenseValues.get(outlet) === null,
+  )
   const netCash = new Map(availableOutlets.map((outlet) => {
     const sales = cashSales.get(outlet)
     const expenses = expenseValues.get(outlet)
-    return [outlet, sales !== null && sales !== undefined && expenses !== null && expenses !== undefined
-      ? sales - expenses
+    return [outlet, sales !== null && sales !== undefined
+      ? sales - (expenses ?? 0)
       : null]
   }))
 
@@ -987,8 +996,9 @@ function Tally({ imports }: { imports: ParsedReport[] }) {
       const row = modeRows.get(cashInwardKey(selected, outlet))
       const expenses = cashExpenseFor(imports, selected, outlet)
       const cash = row ? importedFieldAmount(row, 'POS (Cash)') : null
-      const net = cash !== null && expenses !== null ? cash - expenses : null
+      const net = cash !== null ? cash - (expenses ?? 0) : null
       const inward = cashState.values[cashInwardKey(selected, outlet)] ?? null
+      const difference = cashShortExcessPaise(inward, cash, expenses)
       return {
         Date: selected,
         Outlet: outlet,
@@ -1003,7 +1013,8 @@ function Tally({ imports }: { imports: ParsedReport[] }) {
         'Cash Expenses': expenses === null ? '—' : formatPaise(expenses),
         'Net Cash': net === null ? '—' : formatPaise(net),
         'Cash Inward': inward === null ? '—' : formatPaise(inward),
-        'Short / Excess': inward === null || net === null ? '—' : formatPaise(inward - net),
+        'Short / Excess': difference === null ? '—' : formatPaise(difference),
+        'Cash expense coverage': expenses === null ? 'Not uploaded for date/outlet' : 'Reported',
       }
     }))
   }
@@ -1019,15 +1030,20 @@ function Tally({ imports }: { imports: ParsedReport[] }) {
     { label: 'Total Sales', tone: 'tally-total', amount: (outlet) => selectedModeRows.get(outlet)?.amountPaise ?? null },
     { label: 'Cash Sales', tone: 'tally-cash', amount: (outlet) => cashSales.get(outlet) ?? null },
     { label: 'Less: Cash Expenses', tone: 'tally-expense', amount: (outlet) => expenseValues.get(outlet) ?? null },
-    { label: 'Net Cash', tone: 'tally-net', amount: (outlet) => netCash.get(outlet) ?? null },
+    {
+      label: outletsWithUnreportedExpenses.length ? 'Net Cash*' : 'Net Cash',
+      tone: 'tally-net',
+      amount: (outlet) => netCash.get(outlet) ?? null,
+    },
     { label: 'Cash Inward', tone: 'tally-inward', amount: (outlet) => cashState.values[cashInwardKey(date, outlet)] ?? null },
     {
-      label: 'Short / Excess',
+      label: outletsWithUnreportedExpenses.length ? 'Short / Excess*' : 'Short / Excess',
       tone: 'tally-difference',
       amount: (outlet) => {
         const inward = cashState.values[cashInwardKey(date, outlet)]
-        const net = netCash.get(outlet)
-        return inward === undefined || net === null || net === undefined ? null : inward - net
+        const cash = cashSales.get(outlet)
+        const expenses = expenseValues.get(outlet)
+        return cashShortExcessPaise(inward ?? null, cash ?? null, expenses ?? null)
       },
     },
   ]
@@ -1048,6 +1064,11 @@ function Tally({ imports }: { imports: ParsedReport[] }) {
       </div>
       {dateError && <div className="error">{dateError}</div>}
       {cashState.error && <div className="error">{cashState.error}</div>}
+      {outletsWithUnreportedExpenses.length > 0 &&
+        <p className="data-note">
+          * Cash-movement expenses are unavailable for {outletsWithUnreportedExpenses.join(', ')} on this date.
+          Their Net Cash and Short / Excess compare Cash Inward with POS (Cash) only; upload the cash-movement report for an expense-adjusted tally.
+        </p>}
       {availableOutlets.length === 0
         ? <div className="empty-state">Upload payment mode data to populate outlet columns in the tally.</div>
         : <>

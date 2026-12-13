@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { denominationCountsToPaise, exGstSales, formatPaise, rupeesToPaise } from './money'
+import {
+  cashShortExcessPaise,
+  denominationCountsToPaise,
+  exGstSales,
+  formatPaise,
+  rupeesToPaise,
+} from './money'
 
 describe('money formulas', () => {
   it('converts rupees to integer paise', () => {
@@ -15,5 +21,10 @@ describe('money formulas', () => {
     expect(denominationCountsToPaise({ 500: 2, 20: 1, 2: 2 })).toBe(102400)
     expect(denominationCountsToPaise({ 50: 1.5 })).toBeNull()
     expect(denominationCountsToPaise({ 7: 1 })).toBeNull()
+  })
+  it('calculates cash short or excess after cash inward, including when expenses are unavailable', () => {
+    expect(cashShortExcessPaise(95000, 100000, 5000)).toBe(0)
+    expect(cashShortExcessPaise(90000, 100000, null)).toBe(-10000)
+    expect(cashShortExcessPaise(null, 100000, 5000)).toBeNull()
   })
 })

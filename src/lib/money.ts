@@ -18,6 +18,17 @@ export function denominationCountsToPaise(counts: Record<string, number>): Paise
   return total
 }
 
+export function cashShortExcessPaise(
+  cashInwardPaise: Paise | null,
+  cashSalesPaise: Paise | null,
+  cashExpensesPaise: Paise | null,
+): Paise | null {
+  if (cashInwardPaise === null || cashSalesPaise === null) return null
+  const expectedCash = cashSalesPaise - (cashExpensesPaise ?? 0)
+  const difference = cashInwardPaise - expectedCash
+  return Number.isSafeInteger(difference) ? difference : null
+}
+
 export function paiseToRupees(value: Paise): number {
   return value / 100
 }
