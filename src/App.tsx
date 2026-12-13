@@ -456,7 +456,13 @@ function Uploads({ imports, onSave, onRemoveSaved }: {
       <div className="table-card"><h2>3. Saved reports ({imports.length})</h2>
         {imports.length === 0 ? <p>No reports saved yet.</p> : imports.map((item) =>
           <div className="saved-import" key={item.hash}>
-            <div><strong>{item.fileName}</strong><span>{reportLabel(item.reportType)} · {item.rows.length} extracted rows · {item.periodStart && item.periodEnd ? `${item.periodStart} to ${item.periodEnd}` : 'period not available'}</span></div>
+            <div>
+              <strong>{item.fileName}</strong>
+              <span>{reportLabel(item.reportType)} · {item.rows.length} extracted rows · {item.periodStart && item.periodEnd ? `${item.periodStart} to ${item.periodEnd}` : 'period not available'}</span>
+              {item.reportType === 'swiggy-settlement' && item.warnings.map((warning) =>
+                <span className="warning-text" key={warning}>{warning}</span>,
+              )}
+            </div>
             <button className="remove-button" onClick={() => removeSaved(item.hash, item.fileName)}>Remove saved file</button>
           </div>,
         )}

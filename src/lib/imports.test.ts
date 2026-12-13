@@ -42,6 +42,85 @@ describe('report imports', () => {
     })
   })
 
+  it('recognizes the Swiggy annexure, outlet ID, and the reported net-order and subtotal fields', async () => {
+    const workbook = new ExcelJS.Workbook()
+    const summary = workbook.addWorksheet('Summary')
+    summary.addRow([])
+    summary.addRow([])
+    summary.addRow([])
+    summary.addRow(['', '', 'La Milano Pizzeria'])
+    summary.addRow(['', '', 'Prahlad Nagar'])
+    summary.addRow(['', '', 'Ahmedabad'])
+    summary.addRow(['', '', 'Rest. ID - 381585'])
+
+    const payoutBreakup = workbook.addWorksheet('Payout Breakup')
+    payoutBreakup.addRow(['Particulars', 'Delivered Orders', 'Cancelled Orders', 'Total'])
+    payoutBreakup.addRow(['Growth Investment In Ads', 0, 0, 0])
+
+    const sheet = workbook.addWorksheet('Order Level')
+    sheet.addRow([
+      'Order ID', 'Order Date', 'Order Status', 'Order Category', 'Item Total',
+      'Net Bill Value (before taxes)', 'GST Collected', 'Total Customer Paid',
+      'Net Payout for Order',
+    ])
+    sheet.addRow([
+      '255081439160930', '2026-12-01 13:27:19', 'delivered', 'Swiggy',
+      708.81, 628.81, 31.44, 660.25, 451.29,
+    ])
+
+    const bytes = await workbook.xlsx.writeBuffer()
+    const file = new File([new Uint8Array(bytes)], 'invoice_Annexure.xlsx')
+    const report = await parseReport(file, 'swiggy-hash')
+
+    expect(report.reportType).toBe('swiggy-settlement')
+    expect(report.outlet).toBe('Prahladnagar')
+    expect(report.restaurantId).toBe('381585')
+    expect(report.rows).toHaveLength(1)
+    expect(report.rows[0]).toMatchObject({
+      date: '2026-12-01',
+      channel: 'Swiggy',
+      status: 'delivered',
+      salesPaise: 70881,
+      amountPaise: 66025,
+      payoutPaise: 45129,
+    })
+    expect(report.warnings).toContain('The report lists ₹0.00 for Growth Investment in Ads; no Ads adjustment is applied.')
+  })
+
+  it('detects an Ads amount from the Growth Investments sheet when no payout-breakup value is present', async () => {
+    const workbook = new ExcelJS.Workbook()
+    const summary = workbook.addWorksheet('Summary')
+    summary.addRow(['', '', 'La Milano Pizzeria'])
+    summary.addRow(['', '', 'Prahlad Nagar'])
+    summary.addRow(['', '', 'Ahmedabad'])
+    summary.addRow(['', '', 'Rest. ID - 381585'])
+
+    const growth = workbook.addWorksheet('Growth Investments and Other Deductions')
+    growth.addRow(['Investments this week'])
+    growth.addRow([
+      'Adjustment Type', 'Campaign/Program Start Date', 'Campaign/Program End Date',
+      'Total Amount', 'Settled Amount', 'Outstanding Amount', 'Period From', 'Period To',
+    ])
+    growth.addRow(['Ads', '2026-12-01', '2026-12-05', 250, 100, 150, '2026-12-01', '2026-12-05'])
+    growth.addRow(['Total Ads Investments', '', '', 250, 100, 150])
+
+    const orderLevel = workbook.addWorksheet('Order Level')
+    orderLevel.addRow([
+      'Order ID', 'Order Date', 'Order Status', 'Order Category', 'Item Total',
+      'Total Customer Paid', 'Net Payout for Order',
+    ])
+    orderLevel.addRow(['255081439160930', '2026-12-01', 'delivered', 'Swiggy', 708.81, 660.25, 451.29])
+
+    const bytes = await workbook.xlsx.writeBuffer()
+    const file = new File([new Uint8Array(bytes)], 'invoice_Annexure.xlsx')
+    const report = await parseReport(file, 'swiggy-ads-hash')
+
+    expect(report.reportType).toBe('swiggy-settlement')
+    expect(report.warnings).toContain(
+      'The report lists ₹250.00 for Growth Investment in Ads separately; it is not included in the order-level payout values.',
+    )
+  })
+
   it('imports food-cost rows by their labels and infers outlet from the file name', async () => {
     const workbook = new ExcelJS.Workbook()
     const sheet = workbook.addWorksheet('Food Cost')

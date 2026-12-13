@@ -4,6 +4,8 @@
 - Zomato's supplied summary contains `#REF!` and zero payout values. Use the Order Level sheet and labelled Payout Breakup rows instead of those summary values.
 - Zomato Order Level provides platform order IDs, datetimes, restaurant ID, delivered status, item subtotal, customer net order value, and order payout.
 - The Swiggy annexure contains both Swiggy and Toing as distinct order categories and payout totals. Keep them distinct until Toing's reporting treatment is confirmed.
+- For Swiggy, use the requested mapping: `Item Total` is the net-order value and `Total Customer Paid` is the subtotal/item-total value. This user-provided mapping takes precedence over the workbook glossary's generic definitions.
+- Swiggy's per-order `Net Payout` is imported as reported; Ads investment is surfaced separately from the Payout Breakup or Growth Investments sheet and is not allocated/deducted from daily order payout until its treatment is confirmed. If no Ads amount is present, continue with order payouts and reconcile Ads when data arrives.
 - The Orderloop Bill Register is bill-level but has no item names. The Item Sales and by-channel reports are aggregates. No reliable bill-to-item match can be built from these files alone.
 - Food-cost template imports detect item and cost columns by their labels; amounts are assumed to be rupees and are converted to integer paise. Effective dates are used when present.
 - Numeric slash-separated dates are interpreted as day/month/year, matching the Indian report format.

@@ -47,12 +47,14 @@ These columns were read from the workbooks supplied in the conversation. The att
 
 ## Swiggy settlement: `invoice_Annexure_381585_09122026_1796817498881.xlsx`
 
-- **Summary:** Payout Period, Payout Settlement Date, Swiggy Net payable, Toing Net payable, Total Payout, order counts, Bank UTR.
+- **Summary:** Outlet name, location (`Prahlad Nagar`), `Rest. ID - 381585`, Payout Period, Payout Settlement Date, Swiggy Net payable, Toing Net payable, Total Payout, order counts, Bank UTR.
 - **Payout Breakup:** Particulars and delivered/cancelled totals for Swiggy and Toing, with labels including Item Total, Total Customer Paid, Swiggy Fees, Growth Investment in Ads, Total Taxes, and Net Payout.
 - **Order Level:** Order ID, Parent Order ID, Order Date, Order Settlement Date, Order Status, Order Category, Order Payment Type, coupon fields, Item Total, Packaging Charges, restaurant discounts, Net Bill Value, GST Collected, Total Customer Paid, commission/fees/taxes, Net Payout for Order, settlement details, and campaign IDs.
+- For this workflow, `Item Total` maps to net-order value and `Total Customer Paid` maps to subtotal/item total, as requested.
 - Order Category includes both `Swiggy` and `Toing`; do not combine Toing with Swiggy without confirming how it should be classified in the P&L.
 - **Discount Summary:** validity, coupon details, restaurant share, total orders, total discount, target customers, remarks.
 - **Growth Investments and Other Deductions:** adjustment and ad investment periods, amounts, and settlement details.
+- Ads amounts are detected from `Growth Investment In Ads` in Payout Breakup, with `Total Ads Investments` as a fallback. They are reported separately and are not deducted from individual order payouts.
 
 ## Remaining source-data gap
 

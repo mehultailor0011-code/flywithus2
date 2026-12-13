@@ -179,7 +179,12 @@ function overviewValue(workbook: ExcelJS.Workbook, label: string): string {
 }
 
 function isRestaurantIdLabel(value: string): boolean {
-  return ['restaurant id', 'res id', 'outlet id', 'store id', 'restaurant rid'].includes(normalized(value))
+  return ['restaurant id', 'res id', 'rest id', 'outlet id', 'store id', 'restaurant rid'].includes(normalized(value))
+}
+
+function inlineRestaurantId(value: string): string | null {
+  const match = value.match(/^\s*(?:restaurant\s+id|res\.?\s*id|rest\.?\s*id|outlet\s+id|store\s+id|restaurant\s+rid)\s*[-:#]\s*([a-z0-9_-]+)\s*$/i)
+  return match?.[1] ?? null
 }
 
 function isRestaurantIdValue(value: string): boolean {
@@ -192,7 +197,10 @@ function workbookRestaurantId(workbook: ExcelJS.Workbook): string | null {
     for (let rowNumber = 1; rowNumber <= Math.min(sheet.rowCount, 100); rowNumber += 1) {
       const row = sheet.getRow(rowNumber)
       for (let columnNumber = 1; columnNumber <= row.cellCount; columnNumber += 1) {
-        if (!isRestaurantIdLabel(cellText(row.getCell(columnNumber).value))) continue
+        const label = cellText(row.getCell(columnNumber).value)
+        const inlineId = inlineRestaurantId(label)
+        if (inlineId) return inlineId
+        if (!isRestaurantIdLabel(label)) continue
         const adjacent = cellText(row.getCell(columnNumber + 1).value)
         if (isRestaurantIdValue(adjacent)) return adjacent
         const below = cellText(sheet.getRow(rowNumber + 1).getCell(columnNumber).value)
@@ -201,6 +209,83 @@ function workbookRestaurantId(workbook: ExcelJS.Workbook): string | null {
     }
   }
   return null
+}
+
+function swiggyOutletFromSummary(workbook: ExcelJS.Workbook): string {
+  const summary = workbook.worksheets.find((sheet) => normalized(sheet.name).includes('summary'))
+  if (!summary) return ''
+
+  const values: string[] = []
+  let restaurantIdRow = 0
+  let restaurantIdColumn = 0
+  summary.eachRow((row, rowNumber) => {
+    row.eachCell((cell, columnNumber) => {
+      const value = cellText(cell.value)
+      const inlineId = inlineRestaurantId(value)
+      if (inlineId || isRestaurantIdLabel(value)) {
+        restaurantIdRow = rowNumber
+        restaurantIdColumn = columnNumber
+      }
+      if (value) values.push(value)
+    })
+  })
+
+  const knownOutlet = values.find((value) => {
+    const canonical = canonicalOutletName(value, '')
+    return canonical === 'Prahladnagar' || canonical === 'Bodakdev'
+  })
+  if (knownOutlet) return knownOutlet
+
+  if (restaurantIdRow) {
+    const precedingValues: string[] = []
+    for (let rowNumber = restaurantIdRow - 1; rowNumber >= Math.max(1, restaurantIdRow - 5); rowNumber -= 1) {
+      const value = cellText(summary.getRow(rowNumber).getCell(restaurantIdColumn).value)
+      if (value) precedingValues.push(value)
+    }
+    return precedingValues[1] ?? precedingValues[0] ?? ''
+  }
+  return ''
+}
+
+function swiggyAdsInvestmentFromSummary(workbook: ExcelJS.Workbook): number | null {
+  for (const sheet of workbook.worksheets) {
+    if (!normalized(sheet.name).includes('growth investments')) continue
+    for (let rowNumber = 1; rowNumber <= sheet.rowCount; rowNumber += 1) {
+      const row = sheet.getRow(rowNumber)
+      for (let columnNumber = 1; columnNumber <= row.cellCount; columnNumber += 1) {
+        if (normalized(cellText(row.getCell(columnNumber).value)) !== 'total ads investments') continue
+        for (let headerRowNumber = rowNumber - 1; headerRowNumber >= Math.max(1, rowNumber - 10); headerRowNumber -= 1) {
+          const headers = sheet.getRow(headerRowNumber)
+          for (let headerColumn = 1; headerColumn <= headers.cellCount; headerColumn += 1) {
+            if (normalized(cellText(headers.getCell(headerColumn).value)) === 'total amount') {
+              return parseMoneyToPaise(cellText(row.getCell(headerColumn).value))
+            }
+          }
+        }
+      }
+    }
+  }
+  return null
+}
+
+function swiggyAdsAmount(workbook: ExcelJS.Workbook): number | null {
+  const table = findTable(workbook, 'Payout Breakup', ['Particulars', 'Total'])
+  const adsRow = table && nonEmptyDataRows(table).find((row) =>
+    normalized(valueAt(row, table.headers, 'Particulars')).includes('growth investment in ads'),
+  )
+  const breakupAmount = adsRow ? parseMoneyToPaise(valueAt(adsRow, table!.headers, 'Total')) : null
+  const summaryAmount = swiggyAdsInvestmentFromSummary(workbook)
+  if (summaryAmount !== null && summaryAmount > 0) return summaryAmount
+  return breakupAmount ?? summaryAmount
+}
+
+function swiggyAdsWarning(workbook: ExcelJS.Workbook): string {
+  const amount = swiggyAdsAmount(workbook)
+  if (amount === null) {
+    return 'No Growth Investment in Ads amount was found. Order-level payouts are kept as reported; upload Ads data later to reconcile it.'
+  }
+  if (amount === 0) return 'The report lists ₹0.00 for Growth Investment in Ads; no Ads adjustment is applied.'
+  return `The report lists ₹${(amount / 100).toFixed(2)} for Growth Investment in Ads separately; it is not included in the order-level payout values.`
 }
 
 function makeRow(
@@ -379,7 +464,9 @@ export async function parseReport(file: File, hash: string): Promise<ParsedRepor
     return report(file, hash, 'food-cost-template', foodCostTable, rows, overviewOutlet, [], restaurantId)
   }
 
-  const zomatoTable = findTable(workbook, 'Order Level', ['Order ID', 'Order Date', 'Order status'])
+  const zomatoTable = findTable(workbook, 'Order Level', [
+    'Order ID', 'Order Date', 'Order status', 'Res. name', 'Net order value',
+  ])
   if (zomatoTable) {
     const rows = nonEmptyDataRows(zomatoTable)
       .filter((row) => valueAt(row, zomatoTable.headers, 'Order ID') && /^\d+$/.test(valueAt(row, zomatoTable.headers, 'Order ID')))
@@ -394,18 +481,20 @@ export async function parseReport(file: File, hash: string): Promise<ParsedRepor
   }
 
   const swiggyTable = findTable(workbook, 'Order Level', [
-    'Order ID', 'Order Date', 'Order Status', 'Order Category', 'Total Customer Paid',
+    'Order ID', 'Order Date', 'Order Status', 'Order Category',
+    'Item Total', 'Total Customer Paid', 'Net Payout for Order',
   ])
   if (swiggyTable) {
     const rows = nonEmptyDataRows(swiggyTable)
       .filter((row) => valueAt(row, swiggyTable.headers, 'Order ID') && /^\d+$/.test(valueAt(row, swiggyTable.headers, 'Order ID')))
       .map((row) => makeRow(file.name, row, swiggyTable.headers, {
         date: 'Order Date', channel: 'Order Category', reference: 'Order ID',
-        status: 'Order Status', sales: 'Total Customer Paid',
-        payout: 'Net Payout for Order', amount: 'Item Total', gst: 'GST Collected',
+        status: 'Order Status', sales: 'Item Total',
+        payout: 'Net Payout for Order', amount: 'Total Customer Paid', gst: 'GST Collected',
       }))
     warnings.push('This settlement workbook contains Swiggy and Toing order categories; they remain distinct in the preview.')
-    return report(file, hash, 'swiggy-settlement', swiggyTable, rows, '', warnings, restaurantId)
+    warnings.push(swiggyAdsWarning(workbook))
+    return report(file, hash, 'swiggy-settlement', swiggyTable, rows, swiggyOutletFromSummary(workbook), warnings, restaurantId)
   }
 
   throw new Error(`Could not recognize this workbook. Sheets found: ${workbook.worksheets.map((sheet) => sheet.name).join(', ') || 'none'}`)
@@ -413,7 +502,7 @@ export async function parseReport(file: File, hash: string): Promise<ParsedRepor
 
 function canonicalOutletName(outlet: string, fileName: string): string {
   const searchable = normalized(`${outlet} ${fileName}`)
-  if (searchable.includes('prahladnagar')) return 'Prahladnagar'
+  if (searchable.replace(/\s+/g, '').includes('prahladnagar')) return 'Prahladnagar'
   if (searchable.includes('bodakdev')) return 'Bodakdev'
   return outlet || 'Unknown outlet'
 }
@@ -424,7 +513,7 @@ function restaurantIdFromRows(rows: ImportedRow[]): string | null {
       const separator = field.indexOf(':')
       if (separator < 0) continue
       const label = normalized(field.slice(0, separator))
-      if (!['restaurant id', 'res id', 'outlet id', 'store id', 'restaurant rid'].includes(label)) continue
+      if (!['restaurant id', 'res id', 'rest id', 'outlet id', 'store id', 'restaurant rid'].includes(label)) continue
       const id = field.slice(separator + 1).trim()
       if (id) return id
     }
