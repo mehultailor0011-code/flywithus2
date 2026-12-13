@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { exGstSales, formatPaise, rupeesToPaise } from './money'
+import { denominationCountsToPaise, exGstSales, formatPaise, rupeesToPaise } from './money'
 
 describe('money formulas', () => {
   it('converts rupees to integer paise', () => {
@@ -10,5 +10,10 @@ describe('money formulas', () => {
   })
   it('formats paise as Indian rupees', () => {
     expect(formatPaise(1803)).toContain('18.03')
+  })
+  it('totals cash denomination counts in integer paise and rejects invalid counts', () => {
+    expect(denominationCountsToPaise({ 500: 2, 20: 1, 2: 2 })).toBe(102400)
+    expect(denominationCountsToPaise({ 50: 1.5 })).toBeNull()
+    expect(denominationCountsToPaise({ 7: 1 })).toBeNull()
   })
 })

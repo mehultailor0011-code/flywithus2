@@ -8,7 +8,8 @@
 - Food-cost template imports detect item and cost columns by their labels; amounts are assumed to be rupees and are converted to integer paise. Effective dates are used when present.
 - Numeric slash-separated dates are interpreted as day/month/year, matching the Indian report format.
 - Orderloop date cells that omit the year use the first four-digit year found in the report filename.
-- Cash tally has no preset comparison amounts; it compares entered denominations only with cash-payment rows in uploaded Orderloop registers.
+- Cash Inward totals come from entered Indian rupee note/coin counts; older saved lump sums remain visible until denomination counts are entered. Tally compares cash inward with Payment Mode Summary cash sales less dated cash-movement expenses when those reports are available.
+- The Orderloop Payment Mode Summary is the source for daily payment-channel totals in Tally. Its attached sample has outlet names but no restaurant ID column; match it by outlet name and never infer an ID.
 - Platform orders are matched only on an exact shared order ID or a unique outlet/date/paid amount within Rs 1. Ambiguous candidates stay in review.
 - Platform charges that apply to a period require a visible allocation rule; the default is platform sales by day.
 - Missing effective-dated food costs make a day's P&L incomplete.

@@ -6,6 +6,7 @@ export type ReportType =
   | 'orderloop-channels'
   | 'cash-movements'
   | 'food-cost-template'
+  | 'payment-mode-summary'
   | 'zomato-settlement'
   | 'swiggy-settlement'
 
@@ -28,6 +29,7 @@ export type ParsedReport = {
   fileName: string
   reportType: ReportType
   outlet: string
+  restaurantId?: string | null
   periodStart: string | null
   periodEnd: string | null
   columns: string[]
@@ -118,6 +120,12 @@ function parseDate(value: string, fileName: string): string | null {
   const slashDate = value.match(/\b(\d{1,2})[/-](\d{1,2})[/-](20\d{2})\b/)
   if (slashDate) return validDate(Number(slashDate[3]), Number(slashDate[2]), Number(slashDate[1]))
 
+  const namedDate = value.match(/\b(\d{1,2})[ -]([A-Za-z]{3,})[ ,.-]+(20\d{2})\b/)
+  if (namedDate) {
+    const month = monthNumber(namedDate[2])
+    if (month) return validDate(Number(namedDate[3]), month, Number(namedDate[1]))
+  }
+
   const excelSerial = Number(value)
   if (/^\d{5}(?:\.\d+)?$/.test(value) && Number.isFinite(excelSerial)) {
     const date = new Date(Date.UTC(1899, 11, 30) + Math.floor(excelSerial) * 86_400_000)
@@ -170,6 +178,31 @@ function overviewValue(workbook: ExcelJS.Workbook, label: string): string {
   return ''
 }
 
+function isRestaurantIdLabel(value: string): boolean {
+  return ['restaurant id', 'res id', 'outlet id', 'store id', 'restaurant rid'].includes(normalized(value))
+}
+
+function isRestaurantIdValue(value: string): boolean {
+  const id = value.trim()
+  return id.length > 0 && /^[a-z0-9_-]+$/i.test(id)
+}
+
+function workbookRestaurantId(workbook: ExcelJS.Workbook): string | null {
+  for (const sheet of workbook.worksheets) {
+    for (let rowNumber = 1; rowNumber <= Math.min(sheet.rowCount, 100); rowNumber += 1) {
+      const row = sheet.getRow(rowNumber)
+      for (let columnNumber = 1; columnNumber <= row.cellCount; columnNumber += 1) {
+        if (!isRestaurantIdLabel(cellText(row.getCell(columnNumber).value))) continue
+        const adjacent = cellText(row.getCell(columnNumber + 1).value)
+        if (isRestaurantIdValue(adjacent)) return adjacent
+        const below = cellText(sheet.getRow(rowNumber + 1).getCell(columnNumber).value)
+        if (isRestaurantIdValue(below)) return below
+      }
+    }
+  }
+  return null
+}
+
 function makeRow(
   fileName: string,
   row: ExcelJS.Row,
@@ -214,6 +247,7 @@ function report(
   rows: ImportedRow[],
   outlet: string,
   warnings: string[] = [],
+  workbookRestaurantId: string | null = null,
 ): ParsedReport {
   const [rowStart, rowEnd] = dateSpan(rows)
   const filenameDates = [...file.name.matchAll(/(20\d{2})-(\d{1,2})-(\d{1,2})/g)]
@@ -228,11 +262,13 @@ function report(
     ...row,
     outlet: canonicalOutlet === 'Unknown outlet' ? row.outlet : canonicalOutlet,
   }))
+  const restaurantId = restaurantIdFromRows(mappedRows) ?? workbookRestaurantId
   return {
     hash,
     fileName: file.name,
     reportType,
     outlet: canonicalOutlet,
+    restaurantId,
     periodStart,
     periodEnd,
     columns: table.headers.filter(Boolean),
@@ -254,6 +290,25 @@ export async function parseReport(file: File, hash: string): Promise<ParsedRepor
   await workbook.xlsx.load(await file.arrayBuffer())
   const warnings: string[] = []
   const overviewOutlet = overviewValue(workbook, 'Outlet(s)')
+  const restaurantId = workbookRestaurantId(workbook)
+
+  const paymentModeTable = findTable(workbook, 'Payment Mode Breakdown', [
+    'Outlet', 'Date', 'POS (Card)', 'POS (Cash)', 'POS (UPI)',
+    'Mobile App (Online)', 'Swiggy', 'Toing', 'Zomato', 'Total',
+  ])
+  if (paymentModeTable) {
+    const rows = nonEmptyDataRows(paymentModeTable)
+      .filter((row) => {
+        const outlet = valueAt(row, paymentModeTable.headers, 'Outlet')
+        return outlet && normalized(outlet) !== 'all outlets' &&
+          parseMoneyToPaise(valueAt(row, paymentModeTable.headers, 'Total')) !== null
+      })
+      .map((row) => makeRow(file.name, row, paymentModeTable.headers, {
+        date: 'Date', outlet: 'Outlet', channel: 'Payment Mode Summary',
+        reference: 'Outlet', sales: 'Total', amount: 'Total',
+      }))
+    return report(file, hash, 'payment-mode-summary', paymentModeTable, rows, overviewOutlet, [], restaurantId)
+  }
 
   const register = findTable(workbook, 'Bill Register', ['Bill #', 'Time', 'Outlet', 'Channel', 'Total'])
   if (register) {
@@ -265,7 +320,7 @@ export async function parseReport(file: File, hash: string): Promise<ParsedRepor
         details: 'Payment',
       }))
     if (rows.some((row) => !row.date)) warnings.push('Some bill dates could not be determined from the file name and report cells.')
-    return report(file, hash, 'orderloop-register', register, rows, '', warnings)
+    return report(file, hash, 'orderloop-register', register, rows, '', warnings, restaurantId)
   }
 
   const itemTable = findTable(workbook, 'Item Sales Detail', ['Item', 'Qty', 'Gross', 'Net'])
@@ -275,7 +330,7 @@ export async function parseReport(file: File, hash: string): Promise<ParsedRepor
       .map((row) => makeRow(file.name, row, itemTable.headers, {
         reference: 'Item', details: 'Variant', amount: 'Gross', sales: 'Net',
       }))
-    return report(file, hash, 'orderloop-items', itemTable, rows, overviewOutlet)
+    return report(file, hash, 'orderloop-items', itemTable, rows, overviewOutlet, [], restaurantId)
   }
 
   const channelTable = findTable(workbook, 'Item x Channel Quantity Matrix', ['Item', 'Total'])
@@ -286,7 +341,7 @@ export async function parseReport(file: File, hash: string): Promise<ParsedRepor
         reference: 'Item', amount: 'Total',
       }))
     warnings.push('This is a report-period aggregate; it has no per-day values and is not included in daily sales totals.')
-    return report(file, hash, 'orderloop-channels', channelTable, rows, overviewOutlet, warnings)
+    return report(file, hash, 'orderloop-channels', channelTable, rows, overviewOutlet, warnings, restaurantId)
   }
 
   const cashTable = findTable(workbook, 'Cash Movements', ['Day', 'Time', 'Outlet', 'Type', 'Amount'])
@@ -298,7 +353,7 @@ export async function parseReport(file: File, hash: string): Promise<ParsedRepor
         status: 'By', amount: 'Amount', details: 'Time',
       }))
     if (rows.some((row) => !row.date)) warnings.push('Some movement dates could not be determined from the file name and report cells.')
-    return report(file, hash, 'cash-movements', cashTable, rows, '', warnings)
+    return report(file, hash, 'cash-movements', cashTable, rows, '', warnings, restaurantId)
   }
 
   const foodCostTable = findFoodCostTable(workbook)
@@ -321,7 +376,7 @@ export async function parseReport(file: File, hash: string): Promise<ParsedRepor
       }))
     if (!rows.length) warnings.push('The Food Cost sheet has item and cost columns, but no rows with both values.')
     warnings.push('Food-cost template amounts are interpreted as rupees and shown in paise.')
-    return report(file, hash, 'food-cost-template', foodCostTable, rows, overviewOutlet)
+    return report(file, hash, 'food-cost-template', foodCostTable, rows, overviewOutlet, [], restaurantId)
   }
 
   const zomatoTable = findTable(workbook, 'Order Level', ['Order ID', 'Order Date', 'Order status'])
@@ -335,7 +390,7 @@ export async function parseReport(file: File, hash: string): Promise<ParsedRepor
       }))
     if (rows.some((row) => !row.date)) warnings.push('Some order dates could not be determined.')
     warnings.push('The supplied Zomato Summary contains #REF! values; this preview uses Order Level data instead.')
-    return report(file, hash, 'zomato-settlement', zomatoTable, rows, '', warnings)
+    return report(file, hash, 'zomato-settlement', zomatoTable, rows, '', warnings, restaurantId)
   }
 
   const swiggyTable = findTable(workbook, 'Order Level', [
@@ -350,7 +405,7 @@ export async function parseReport(file: File, hash: string): Promise<ParsedRepor
         payout: 'Net Payout for Order', amount: 'Item Total', gst: 'GST Collected',
       }))
     warnings.push('This settlement workbook contains Swiggy and Toing order categories; they remain distinct in the preview.')
-    return report(file, hash, 'swiggy-settlement', swiggyTable, rows, '', warnings)
+    return report(file, hash, 'swiggy-settlement', swiggyTable, rows, '', warnings, restaurantId)
   }
 
   throw new Error(`Could not recognize this workbook. Sheets found: ${workbook.worksheets.map((sheet) => sheet.name).join(', ') || 'none'}`)
@@ -361,6 +416,20 @@ function canonicalOutletName(outlet: string, fileName: string): string {
   if (searchable.includes('prahladnagar')) return 'Prahladnagar'
   if (searchable.includes('bodakdev')) return 'Bodakdev'
   return outlet || 'Unknown outlet'
+}
+
+function restaurantIdFromRows(rows: ImportedRow[]): string | null {
+  for (const row of rows) {
+    for (const field of row.fields) {
+      const separator = field.indexOf(':')
+      if (separator < 0) continue
+      const label = normalized(field.slice(0, separator))
+      if (!['restaurant id', 'res id', 'outlet id', 'store id', 'restaurant rid'].includes(label)) continue
+      const id = field.slice(separator + 1).trim()
+      if (id) return id
+    }
+  }
+  return null
 }
 
 function storedField(fields: string[], label: string): string {
@@ -399,6 +468,7 @@ export function normalizeSavedReports(reports: ParsedReport[]): ParsedReport[] {
       ...saved,
       outlet,
       rows,
+      restaurantId: saved.restaurantId ?? restaurantIdFromRows(rows),
       periodStart: saved.periodStart ?? rowStart ?? filenameDates[0] ?? null,
       periodEnd: saved.periodEnd ?? rowEnd ?? filenameDates.at(-1) ?? saved.periodStart ?? null,
     }
@@ -412,6 +482,7 @@ export function reportLabel(type: ReportType): string {
     'orderloop-channels': 'Orderloop by-channel item summary',
     'cash-movements': 'Orderloop cash movements',
     'food-cost-template': 'Food cost template',
+    'payment-mode-summary': 'Orderloop payment mode summary',
     'zomato-settlement': 'Zomato settlement',
     'swiggy-settlement': 'Swiggy / Toing settlement',
   }

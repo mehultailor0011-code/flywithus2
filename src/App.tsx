@@ -3,22 +3,111 @@ import type { FormEvent } from 'react'
 import './App.css'
 import { supabase } from './lib/supabase'
 import { sha256 } from './lib/parsers'
-import { formatPaise, rupeesToPaise } from './lib/money'
+import { cashDenominations, denominationCountsToPaise, formatPaise, rupeesToPaise } from './lib/money'
 import { matchPlatformOrder } from './lib/match'
 import { exportCsv } from './lib/exportCsv'
-import { channelFromRegister, normalizeSavedReports, parseReport, reportLabel } from './lib/imports'
+import { channelFromRegister, normalizeSavedReports, parseMoneyToPaise, parseReport, reportLabel } from './lib/imports'
 import type { ParsedReport, ReportType } from './lib/imports'
 import FlyWithUsLoader from './components/FlyWithUsLoader'
 
-type Screen = 'Dashboard' | 'Uploads' | 'Matching' | 'Food cost' | 'Expenses' | 'Cash tally' | 'Settings'
+type Screen = 'Dashboard' | 'Uploads' | 'Matching' | 'Food cost' | 'Expenses' | 'Cash Inward' | 'Tally' | 'Settings'
 type FoodCostChange = { outlet: string; item: string; variant: string; cost: number; effective: string }
 
 const outlets = ['Prahladnagar', 'Bodakdev']
-const screens: Screen[] = ['Dashboard', 'Uploads', 'Matching', 'Food cost', 'Expenses', 'Cash tally', 'Settings']
+const screens: Screen[] = ['Dashboard', 'Uploads', 'Matching', 'Food cost', 'Expenses', 'Cash Inward', 'Tally', 'Settings']
 const savedImportsKey = 'flywithus.saved-imports.v1'
+const cashInwardStorageKey = 'flywithus.cash-inward.v1'
+const cashDateStorageKey = 'flywithus.cash-date.v1'
 
 function reportHasMappedOutlet(report: ParsedReport): boolean {
-  return outlets.some((outlet) => report.outlet.toLowerCase().includes(outlet.toLowerCase()))
+  return Boolean(report.outlet && report.outlet !== 'Unknown outlet')
+}
+
+function importedOutlets(imports: ParsedReport[]): string[] {
+  return [...new Set(imports.flatMap((report) => [
+    report.outlet,
+    ...report.rows.map((row) => row.outlet),
+  ]).filter((outlet) => outlet && outlet !== 'Unknown outlet'))].sort()
+}
+
+function latestImportedDate(imports: ParsedReport[]): string {
+  return imports.flatMap((report) => report.rows.map((row) => row.date))
+    .filter((date): date is string => Boolean(date))
+    .sort()
+    .at(-1) ?? ''
+}
+
+function latestPaymentModeDate(imports: ParsedReport[]): string {
+  return imports.filter((report) => report.reportType === 'payment-mode-summary')
+    .flatMap((report) => report.rows.map((row) => row.date))
+    .filter((date): date is string => Boolean(date))
+    .sort()
+    .at(-1) ?? ''
+}
+
+function selectedCashDate(imports: ParsedReport[]): string {
+  try {
+    return localStorage.getItem(cashDateStorageKey) || latestPaymentModeDate(imports) || latestImportedDate(imports)
+  } catch (error) {
+    console.error('Could not read selected cash date:', error)
+    return latestPaymentModeDate(imports) || latestImportedDate(imports)
+  }
+}
+
+function cashInwardKey(date: string, outlet: string): string {
+  return `${date}|${outlet}`
+}
+
+function restoreCashInward(): {
+  values: Record<string, number>
+  denominations: Record<string, Record<string, number>>
+  error: string
+} {
+  try {
+    const saved = localStorage.getItem(cashInwardStorageKey)
+    if (!saved) return { values: {}, denominations: {}, error: '' }
+    const parsed: unknown = JSON.parse(saved)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Saved cash inward values have an unexpected format.')
+    }
+    const stored = parsed as Record<string, unknown>
+    const isCurrentFormat = 'values' in stored && 'denominations' in stored
+    const rawValues = isCurrentFormat ? stored.values : stored
+    if (!rawValues || typeof rawValues !== 'object' || Array.isArray(rawValues)) {
+      throw new Error('Saved cash inward values have an unexpected format.')
+    }
+    const values: Record<string, number> = {}
+    for (const [key, amount] of Object.entries(rawValues)) {
+      if (typeof amount !== 'number' || !Number.isSafeInteger(amount) || amount < 0) {
+        throw new Error('Saved cash inward values have an unexpected format.')
+      }
+      values[key] = amount
+    }
+    const denominations: Record<string, Record<string, number>> = {}
+    if (isCurrentFormat) {
+      if (!stored.denominations || typeof stored.denominations !== 'object' || Array.isArray(stored.denominations)) {
+        throw new Error('Saved cash denomination counts have an unexpected format.')
+      }
+      for (const [key, counts] of Object.entries(stored.denominations)) {
+        if (!counts || typeof counts !== 'object' || Array.isArray(counts)) {
+          throw new Error('Saved cash denomination counts have an unexpected format.')
+        }
+        const validCounts: Record<string, number> = {}
+        for (const [denomination, count] of Object.entries(counts)) {
+          if (!cashDenominations.some((value) => value === Number(denomination)) ||
+            typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
+            throw new Error('Saved cash denomination counts have an unexpected format.')
+          }
+          validCounts[denomination] = count
+        }
+        denominations[key] = validCounts
+      }
+    }
+    return { values, denominations, error: '' }
+  } catch (error) {
+    console.error('Could not restore cash inward values:', error)
+    return { values: {}, denominations: {}, error: 'Cash inward values could not be loaded from this browser.' }
+  }
 }
 
 function isParsedReport(value: unknown): value is ParsedReport {
@@ -136,7 +225,7 @@ function App() {
   return (
     <div className="app">
       <aside>
-        <div className="brand"><img src="/brand/flywithus-growth-mark.png" alt="Fly with Us Growth" /></div>
+        <div className="brand"><img src="/brand/UntitledDesign(4).png" alt="Fly with Us Growth" /></div>
         <nav>{screens.map((item) => <button key={item} className={screen === item ? 'active' : ''} onClick={() => setScreen(item)}>{item}</button>)}</nav>
         <button className="logout" onClick={logout}>Sign out</button>
       </aside>
@@ -152,8 +241,9 @@ function App() {
           onRemoveImportedRow={removeFoodCostRow}
         />}
         {screen === 'Expenses' && <Expenses />}
-        {screen === 'Cash tally' && <CashTally imports={savedImports} />}
-        {screen === 'Settings' && <Settings />}
+        {screen === 'Cash Inward' && <CashInward imports={savedImports} />}
+        {screen === 'Tally' && <Tally imports={savedImports} />}
+        {screen === 'Settings' && <Settings imports={savedImports} />}
       </main>
     </div>
   )
@@ -209,6 +299,9 @@ function Dashboard({ imports }: { imports: ParsedReport[] }) {
 
   for (const imported of imports) {
     const outlet = imported.outlet || 'Unknown outlet'
+    if (imported.reportType !== 'orderloop-register' &&
+      imported.reportType !== 'zomato-settlement' &&
+      imported.reportType !== 'swiggy-settlement') continue
     if ((imported.reportType === 'zomato-settlement' || imported.reportType === 'swiggy-settlement')
       && imported.periodStart && imported.periodEnd) {
       const current = new Date(`${imported.periodStart}T12:00:00`)
@@ -334,7 +427,7 @@ function Uploads({ imports, onSave, onRemoveSaved }: {
       <div className="page-heading"><div><h1>Uploads</h1><p>Add any reports available now; missing platform reports can be added later.</p></div></div>
       <div className="upload-instructions">
         <strong>1. Select one or more Excel reports</strong>
-        <p>Supported reports: Orderloop register, item sales, by-channel, cash movements, food cost template, Zomato settlement, and Swiggy/Toing settlement.</p>
+        <p>Supported reports: Orderloop register, item sales, by-channel, payment mode summary, cash movements, food cost template, Zomato settlement, and Swiggy/Toing settlement.</p>
         <p>Selected files are only staged until you press Save. Remove a wrong file before saving. Saving a partial set is allowed.</p>
         <p className="storage-note">Saved reports stay in this browser on this device. They are not yet synced to Supabase.</p>
         <input type="file" accept=".xlsx" multiple disabled={busy} onChange={(event) => { void addFiles(event.target.files); event.currentTarget.value = '' }} />
@@ -373,7 +466,8 @@ function ReportPreview({ report, onOutletChange, onRemove }: {
 }) {
   const shownRows = report.rows.slice(0, 8)
   const asMoney = (value: number | null) => value === null ? '—' : formatPaise(value)
-  const selectedOutlet = outlets.find((outlet) => report.outlet.toLowerCase().includes(outlet.toLowerCase())) ?? ''
+  const outletChoices = [...new Set([...outlets, ...importedOutlets([report])])]
+  const selectedOutlet = outletChoices.find((outlet) => report.outlet.toLowerCase().includes(outlet.toLowerCase())) ?? ''
   return (
     <div className="table-card report-preview">
       <div className="preview-heading">
@@ -383,14 +477,25 @@ function ReportPreview({ report, onOutletChange, onRemove }: {
       <label className="outlet-mapping">Save under outlet
         <select value={selectedOutlet} onChange={(event) => onOutletChange(event.target.value)}>
           <option value="">Select outlet…</option>
-          {outlets.map((outlet) => <option key={outlet} value={outlet}>{outlet}</option>)}
+          {outletChoices.map((outlet) => <option key={outlet} value={outlet}>{outlet}</option>)}
         </select>
       </label>
+      <p className="detected-columns"><strong>Restaurant ID:</strong> {report.restaurantId ?? 'Not included in this report; using outlet name when available.'}</p>
       <p className="detected-columns"><strong>Detected columns:</strong> {report.columns.join(' · ')}</p>
       {report.warnings.map((warning) => <p className="warning-text" key={warning}>{warning}</p>)}
-      <div className="table-scroll"><table><thead><tr><th>Date</th><th>Channel / type</th><th>Reference / item</th><th>Sales / net value</th><th>Payout</th><th>Amount / gross</th><th>Status / details</th></tr></thead>
-        <tbody>{shownRows.map((row, index) => <tr key={`${row.reference}-${index}`}><td>{row.date ?? '—'}</td><td>{row.channel || '—'}</td><td>{row.reference || '—'}</td><td>{asMoney(row.salesPaise)}</td><td>{asMoney(row.payoutPaise)}</td><td>{asMoney(row.amountPaise)}</td><td>{row.status || row.details || '—'}</td></tr>)}</tbody>
-      </table></div>
+      <div className="table-scroll">
+        {report.reportType === 'payment-mode-summary'
+          ? <table><thead><tr><th>Date</th><th>Outlet</th><th>POS (Card)</th><th>POS (Cash)</th><th>POS (UPI)</th><th>Mobile App</th><th>Swiggy</th><th>Toing</th><th>Zomato</th><th>Total</th></tr></thead>
+            <tbody>{shownRows.map((row, index) => <tr key={`${row.date}-${row.outlet}-${index}`}>
+              <td>{row.date ?? '—'}</td><td>{row.outlet || report.outlet}</td>
+              {['POS (Card)', 'POS (Cash)', 'POS (UPI)', 'Mobile App (Online)', 'Swiggy', 'Toing', 'Zomato', 'Total'].map((field) =>
+                <td key={field}>{formatPaise(parseMoneyToPaise(importedFieldValue(row.fields, field)) ?? 0)}</td>)}
+            </tr>)}</tbody>
+          </table>
+          : <table><thead><tr><th>Date</th><th>Channel / type</th><th>Reference / item</th><th>Sales / net value</th><th>Payout</th><th>Amount / gross</th><th>Status / details</th></tr></thead>
+            <tbody>{shownRows.map((row, index) => <tr key={`${row.reference}-${index}`}><td>{row.date ?? '—'}</td><td>{row.channel || '—'}</td><td>{row.reference || '—'}</td><td>{asMoney(row.salesPaise)}</td><td>{asMoney(row.payoutPaise)}</td><td>{asMoney(row.amountPaise)}</td><td>{row.status || row.details || '—'}</td></tr>)}</tbody>
+          </table>}
+      </div>
       {report.rows.length > shownRows.length && <p className="preview-count">Showing first {shownRows.length} of {report.rows.length} extracted rows.</p>}
     </div>
   )
@@ -497,6 +602,7 @@ function FoodCost({
     ...importedRows,
     ...manualRows.map((row) => ({ ...row, key: row.id, manualId: row.id, source: 'Manual' })),
   ]
+  const outletChoices = [...new Set([...outlets, ...importedOutlets(imports)])]
 
   function persistManualRows(next: ManualFoodCost[]): boolean {
     try {
@@ -597,7 +703,7 @@ function FoodCost({
       {error && <div className="error food-cost-error">{error}</div>}
       <form className="inline-form" onSubmit={add}>
         <select aria-label="Outlet for food cost" value={outlet} onChange={(event) => setOutlet(event.target.value)} required>
-          <option value="">Select outlet</option>{outlets.map((name) => <option key={name}>{name}</option>)}
+          <option value="">Select outlet</option>{outletChoices.map((name) => <option key={name}>{name}</option>)}
         </select>
         <input aria-label="Item name" placeholder="Item name" value={item} onChange={(event) => setItem(event.target.value)} required />
         <input aria-label="Variant" placeholder="Variant (optional)" value={variant} onChange={(event) => setVariant(event.target.value)} />
@@ -607,7 +713,7 @@ function FoodCost({
       </form>
       {editingKey && <form className="inline-form food-cost-edit" onSubmit={saveEdit}>
         <select aria-label="Edit outlet" value={editOutlet} onChange={(event) => setEditOutlet(event.target.value)} required>
-          <option value="">Select outlet</option>{outlets.map((name) => <option key={name}>{name}</option>)}
+          <option value="">Select outlet</option>{outletChoices.map((name) => <option key={name}>{name}</option>)}
         </select>
         <input aria-label="Edit item name" value={editItem} onChange={(event) => setEditItem(event.target.value)} required />
         <input aria-label="Edit variant" placeholder="Variant" value={editVariant} onChange={(event) => setEditVariant(event.target.value)} />
@@ -648,30 +754,331 @@ function Expenses() {
   )
 }
 
-function CashTally({ imports }: { imports: ParsedReport[] }) {
-  const denominations = [500, 200, 100, 50, 20, 10, 5, 2, 1]
-  const [counts, setCounts] = useState<Record<number, number>>({})
-  const total = denominations.reduce((sum, denomination) => sum + rupeesToPaise(denomination * (counts[denomination] ?? 0)), 0)
-  const registerReports = imports.filter((report) => report.reportType === 'orderloop-register')
-  const cashRows = registerReports.flatMap((report) => report.rows).filter((row) => /\bcash\b/i.test(row.details))
-  const orderloopCash = cashRows.reduce((sum, row) => sum + (row.amountPaise ?? 0), 0)
-  const hasCashCount = Object.values(counts).some((count) => count > 0)
-  const difference = hasCashCount && cashRows.length ? total - orderloopCash : null
+function importedFieldValue(fields: string[], label: string): string {
+  const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+  const expected = normalize(label)
+  const field = fields.find((value) => {
+    const separator = value.indexOf(':')
+    return separator >= 0 && normalize(value.slice(0, separator)) === expected
+  })
+  return field ? field.slice(field.indexOf(':') + 1).trim() : ''
+}
+
+function importedFieldAmount(row: ParsedReport['rows'][number], label: string): number {
+  return parseMoneyToPaise(importedFieldValue(row.fields, label)) ?? 0
+}
+
+function paymentModeRows(imports: ParsedReport[]): Map<string, ParsedReport['rows'][number]> {
+  const rows = new Map<string, ParsedReport['rows'][number]>()
+  for (const report of imports.filter((item) => item.reportType === 'payment-mode-summary')) {
+    for (const row of report.rows) {
+      if (row.date && row.outlet) rows.set(cashInwardKey(row.date, row.outlet), row)
+    }
+  }
+  return rows
+}
+
+function cashExpenseFor(imports: ParsedReport[], date: string, outlet: string): number | null {
+  const reports = imports.filter((report) => report.reportType === 'cash-movements')
+  const hasCoverage = reports.some((report) =>
+    report.periodStart && report.periodEnd &&
+    date >= report.periodStart && date <= report.periodEnd &&
+    (report.outlet === outlet || report.rows.some((row) => row.outlet === outlet)),
+  )
+  if (!hasCoverage) return null
+  return reports.flatMap((report) => report.rows)
+    .filter((row) => row.date === date && row.outlet === outlet && row.channel.toLowerCase() === 'expense')
+    .reduce((sum, row) => sum + (row.amountPaise ?? 0), 0)
+}
+
+function latestRestaurantId(imports: ParsedReport[], outlet: string): string | null {
+  return imports.find((report) => report.outlet === outlet && report.restaurantId)?.restaurantId ?? null
+}
+
+function CashInward({ imports }: { imports: ParsedReport[] }) {
+  const [initialValues] = useState(restoreCashInward)
+  const [values, setValues] = useState(initialValues.values)
+  const [denominations, setDenominations] = useState(initialValues.denominations)
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [date, setDate] = useState(() => selectedCashDate(imports))
+  const [error, setError] = useState(initialValues.error)
+  const [message, setMessage] = useState('')
+  const availableOutlets = importedOutlets(imports)
+
+  function changeDate(next: string) {
+    setDate(next)
+    setMessage('')
+    try {
+      localStorage.setItem(cashDateStorageKey, next)
+    } catch (cause) {
+      console.error('Could not save selected cash date:', cause)
+      setError('Could not save the selected date in browser storage.')
+    }
+  }
+
+  function save(event: FormEvent) {
+    event.preventDefault()
+    if (!date) {
+      setError('Choose a date before saving cash inward.')
+      return
+    }
+    const next = { ...values }
+    const nextDenominations = { ...denominations }
+    for (const outlet of availableOutlets) {
+      const key = cashInwardKey(date, outlet)
+      const savedCounts = denominations[key]
+      const counts: Record<string, number> = {}
+      let hasCounts = Boolean(savedCounts)
+      for (const denomination of cashDenominations) {
+        const denominationKey = `${key}|${denomination}`
+        const rawCount = drafts[denominationKey] ?? (savedCounts?.[denomination] === undefined
+          ? ''
+          : String(savedCounts[denomination]))
+        if (rawCount.trim()) hasCounts = true
+        if (!rawCount.trim() && !savedCounts) continue
+        if (rawCount.trim() && !/^\d+$/.test(rawCount)) {
+          setError(`Enter a whole number of ₹${denomination} notes or coins for ${outlet}.`)
+          return
+        }
+        const count = rawCount.trim() ? Number(rawCount) : 0
+        counts[String(denomination)] = count
+      }
+      if (hasCounts) {
+        const totalPaise = denominationCountsToPaise(counts)
+        if (totalPaise === null) {
+          setError(`The cash count for ${outlet} is invalid or too large.`)
+          return
+        }
+        next[key] = totalPaise
+        nextDenominations[key] = counts
+      } else if (values[key] === undefined) {
+        delete next[key]
+      }
+    }
+    try {
+      localStorage.setItem(cashInwardStorageKey, JSON.stringify({
+        values: next,
+        denominations: nextDenominations,
+      }))
+      setValues(next)
+      setDenominations(nextDenominations)
+      setDrafts({})
+      setError('')
+      setMessage(`Cash inward saved for ${date}.`)
+    } catch (cause) {
+      console.error('Could not save cash inward:', cause)
+      setError('Could not save cash inward in browser storage.')
+    }
+  }
+
+  const latestDate = latestPaymentModeDate(imports) || latestImportedDate(imports)
   return (
-    <section><div className="page-heading"><div><h1>Cash inward & tally</h1><p>Enter the number of notes or coins</p></div></div>
-      <div className="tally-grid"><div className="table-card"><h2>Denominations</h2>{denominations.map((denomination) => <label className="denomination" key={denomination}><span>Rs {denomination}</span><input type="number" min="0" value={counts[denomination] ?? ''} onChange={(event) => setCounts((old) => ({ ...old, [denomination]: Number(event.target.value) }))} /></label>)}</div>
-      <div className="table-card tally"><h2>Tally</h2><div><span>Cash counted from denominations</span><strong>{formatPaise(total)}</strong></div><div><span>Orderloop cash payments (uploaded register)</span><strong>{cashRows.length ? formatPaise(orderloopCash) : registerReports.length ? 'No cash-payment rows found' : 'Not available — upload register'}</strong></div><div className={difference === null ? '' : difference === 0 ? 'matched-row' : 'mismatch-row'}><span>Difference</span><strong>{difference === null ? '—' : formatPaise(difference)}</strong></div><p className="data-note">Only entered denominations and cash payments from uploaded Orderloop registers are compared.</p></div></div>
+    <section>
+      <div className="page-heading"><div><h1>Cash Inward</h1><p>Enter actual cash counted for each outlet and date.</p></div></div>
+      <div className="cash-date-tools">
+        <label>Select date<input aria-label="Cash inward date" type="date" value={date} onChange={(event) => changeDate(event.target.value)} /></label>
+        <button type="button" className="remove-button" onClick={() => changeDate(latestDate)} disabled={!latestDate}>Reset this date to uploaded data</button>
+      </div>
+      {error && <div className="error">{error}</div>}
+      {message && <div className="notice">{message}</div>}
+      {availableOutlets.length === 0
+        ? <div className="empty-state">Upload a report with an outlet name before entering cash inward.</div>
+        : <form onSubmit={save}>
+            {availableOutlets.map((outlet) => {
+                const key = cashInwardKey(date, outlet)
+                const savedCounts = denominations[key]
+                const counts = cashDenominations.map((denomination) => {
+                  const rawCount = drafts[`${key}|${denomination}`] ??
+                    (savedCounts?.[denomination] === undefined ? '' : String(savedCounts[denomination]))
+                  return { denomination, rawCount }
+                })
+                const hasDraftCounts = counts.some(({ rawCount }) => rawCount !== '')
+                const enteredCounts: Record<string, number> = {}
+                let validCounts = true
+                for (const { denomination, rawCount } of counts) {
+                  if (!rawCount) continue
+                  if (!/^\d+$/.test(rawCount)) {
+                    validCounts = false
+                    break
+                  }
+                  enteredCounts[String(denomination)] = Number(rawCount)
+                }
+                const calculatedPaise = validCounts ? denominationCountsToPaise(enteredCounts) : null
+                const totalPaise = hasDraftCounts || savedCounts
+                  ? calculatedPaise
+                  : values[key] ?? null
+                return <div className="table-card" key={outlet}>
+                  <h2>{outlet}</h2>
+                  {values[key] !== undefined && !savedCounts && !hasDraftCounts &&
+                    <p className="data-note">Previously saved amount: {formatPaise(values[key])}. Enter counts to replace it.</p>}
+                  <div className="denomination-grid">
+                    {counts.map(({ denomination, rawCount }) =>
+                      <label className="denomination" key={denomination}>
+                        <span>₹{denomination} ×</span>
+                        <input
+                          aria-label={`Count of ₹${denomination} for ${outlet}`}
+                          type="number"
+                          min="0"
+                          step="1"
+                          value={rawCount}
+                          onChange={(event) => setDrafts((old) => ({
+                            ...old,
+                            [`${key}|${denomination}`]: event.target.value,
+                          }))}
+                        />
+                      </label>,
+                    )}
+                  </div>
+                  <p className="cash-inward-total">
+                    Total: <strong>{totalPaise === null ? 'Enter valid denomination counts' : formatPaise(totalPaise)}</strong>
+                  </p>
+                </div>
+              })}
+            <button type="submit">Save cash inward</button>
+          </form>}
     </section>
   )
 }
 
-function Settings() {
+function Tally({ imports }: { imports: ParsedReport[] }) {
+  const [date, setDate] = useState(() => selectedCashDate(imports))
+  const [downloadRange, setDownloadRange] = useState<'day' | 'period'>('day')
+  const [cashState] = useState(restoreCashInward)
+  const [dateError, setDateError] = useState('')
+  const availableOutlets = importedOutlets(imports)
+  const modeRows = paymentModeRows(imports)
+  const modeDates = [...new Set([...modeRows.keys()].map((key) => key.split('|')[0]))].sort()
+  const latestDate = modeDates.at(-1) ?? ''
+  const selectedModeRows = new Map(availableOutlets.map((outlet) => [
+    outlet,
+    modeRows.get(cashInwardKey(date, outlet)),
+  ]))
+  const expenseValues = new Map(availableOutlets.map((outlet) => [
+    outlet,
+    date ? cashExpenseFor(imports, date, outlet) : null,
+  ]))
+  const cashSales = new Map(availableOutlets.map((outlet) => [
+    outlet,
+    selectedModeRows.get(outlet)
+      ? importedFieldAmount(selectedModeRows.get(outlet)!, 'POS (Cash)')
+      : null,
+  ]))
+  const netCash = new Map(availableOutlets.map((outlet) => {
+    const sales = cashSales.get(outlet)
+    const expenses = expenseValues.get(outlet)
+    return [outlet, sales !== null && sales !== undefined && expenses !== null && expenses !== undefined
+      ? sales - expenses
+      : null]
+  }))
+
+  function changeDate(next: string) {
+    setDate(next)
+    try {
+      localStorage.setItem(cashDateStorageKey, next)
+      setDateError('')
+    } catch (error) {
+      console.error('Could not save selected tally date:', error)
+      setDateError('Could not save the selected date in browser storage.')
+    }
+  }
+
+  function tallyExportRows(dates: string[]) {
+    return dates.flatMap((selected) => availableOutlets.map((outlet) => {
+      const row = modeRows.get(cashInwardKey(selected, outlet))
+      const expenses = cashExpenseFor(imports, selected, outlet)
+      const cash = row ? importedFieldAmount(row, 'POS (Cash)') : null
+      const net = cash !== null && expenses !== null ? cash - expenses : null
+      const inward = cashState.values[cashInwardKey(selected, outlet)] ?? null
+      return {
+        Date: selected,
+        Outlet: outlet,
+        'POS (Card)': row ? formatPaise(importedFieldAmount(row, 'POS (Card)')) : '—',
+        'POS (Cash)': cash === null ? '—' : formatPaise(cash),
+        'POS (UPI)': row ? formatPaise(importedFieldAmount(row, 'POS (UPI)')) : '—',
+        'Mobile App (Online)': row ? formatPaise(importedFieldAmount(row, 'Mobile App (Online)')) : '—',
+        Swiggy: row ? formatPaise(importedFieldAmount(row, 'Swiggy')) : '—',
+        Toing: row ? formatPaise(importedFieldAmount(row, 'Toing')) : '—',
+        Zomato: row ? formatPaise(importedFieldAmount(row, 'Zomato')) : '—',
+        'Total Sales': row ? formatPaise(row.amountPaise ?? 0) : '—',
+        'Cash Expenses': expenses === null ? '—' : formatPaise(expenses),
+        'Net Cash': net === null ? '—' : formatPaise(net),
+        'Cash Inward': inward === null ? '—' : formatPaise(inward),
+        'Short / Excess': inward === null || net === null ? '—' : formatPaise(inward - net),
+      }
+    }))
+  }
+
+  const lines: { label: string; tone?: string; amount: (outlet: string) => number | null }[] = [
+    { label: 'POS (Card)', amount: (outlet) => selectedModeRows.get(outlet) ? importedFieldAmount(selectedModeRows.get(outlet)!, 'POS (Card)') : null },
+    { label: 'POS (Cash)', amount: (outlet) => cashSales.get(outlet) ?? null },
+    { label: 'POS (UPI)', amount: (outlet) => selectedModeRows.get(outlet) ? importedFieldAmount(selectedModeRows.get(outlet)!, 'POS (UPI)') : null },
+    { label: 'Mobile App (Online)', amount: (outlet) => selectedModeRows.get(outlet) ? importedFieldAmount(selectedModeRows.get(outlet)!, 'Mobile App (Online)') : null },
+    { label: 'Swiggy', amount: (outlet) => selectedModeRows.get(outlet) ? importedFieldAmount(selectedModeRows.get(outlet)!, 'Swiggy') : null },
+    { label: 'Toing', amount: (outlet) => selectedModeRows.get(outlet) ? importedFieldAmount(selectedModeRows.get(outlet)!, 'Toing') : null },
+    { label: 'Zomato', amount: (outlet) => selectedModeRows.get(outlet) ? importedFieldAmount(selectedModeRows.get(outlet)!, 'Zomato') : null },
+    { label: 'Total Sales', tone: 'tally-total', amount: (outlet) => selectedModeRows.get(outlet)?.amountPaise ?? null },
+    { label: 'Cash Sales', tone: 'tally-cash', amount: (outlet) => cashSales.get(outlet) ?? null },
+    { label: 'Less: Cash Expenses', tone: 'tally-expense', amount: (outlet) => expenseValues.get(outlet) ?? null },
+    { label: 'Net Cash', tone: 'tally-net', amount: (outlet) => netCash.get(outlet) ?? null },
+    { label: 'Cash Inward', tone: 'tally-inward', amount: (outlet) => cashState.values[cashInwardKey(date, outlet)] ?? null },
+    {
+      label: 'Short / Excess',
+      tone: 'tally-difference',
+      amount: (outlet) => {
+        const inward = cashState.values[cashInwardKey(date, outlet)]
+        const net = netCash.get(outlet)
+        return inward === undefined || net === null || net === undefined ? null : inward - net
+      },
+    },
+  ]
+
+  return (
+    <section>
+      <div className="page-heading">
+        <div><p className="eyebrow">Daily cash reconciliation</p><h1>Tally</h1></div>
+        <div className="download-tools"><label>Download period<select value={downloadRange} onChange={(event) => {
+          if (event.target.value === 'day' || event.target.value === 'period') setDownloadRange(event.target.value)
+        }}><option value="day">Selected day</option><option value="period">Uploaded period</option></select></label>
+          <button type="button" onClick={() => exportCsv('cash-tally.csv', tallyExportRows(downloadRange === 'day' ? [date] : modeDates))} disabled={!date && downloadRange === 'day'}>Download</button>
+        </div>
+      </div>
+      <div className="cash-date-tools">
+        <label>Select date<input aria-label="Tally date" type="date" value={date} onChange={(event) => changeDate(event.target.value)} /></label>
+        <button type="button" className="remove-button" onClick={() => changeDate(latestDate)} disabled={!latestDate}>Reset this date to uploaded data</button>
+      </div>
+      {dateError && <div className="error">{dateError}</div>}
+      {cashState.error && <div className="error">{cashState.error}</div>}
+      {availableOutlets.length === 0
+        ? <div className="empty-state">Upload payment mode data to populate outlet columns in the tally.</div>
+        : <>
+            {!selectedModeRows.size || ![...selectedModeRows.values()].some(Boolean)
+              ? <p className="data-note">No uploaded sales rows found for {date || 'the selected date'}. Upload a Payment Mode Summary to populate sales.</p>
+              : null}
+            <div className="table-card reconciliation-table"><table>
+              <thead><tr><th>Payment Receipt Mode</th>{availableOutlets.map((outlet) => <th key={outlet}>{outlet}{latestRestaurantId(imports, outlet) && <small>Restaurant ID: {latestRestaurantId(imports, outlet)}</small>}</th>)}</tr></thead>
+              <tbody>{lines.map((line) => <tr className={line.tone ?? ''} key={line.label}><th>{line.label}</th>{availableOutlets.map((outlet) => {
+                const amount = line.amount(outlet)
+                return <td key={outlet}>{amount === null ? '—' : formatPaise(amount)}</td>
+              })}</tr>)}</tbody>
+            </table></div>
+          </>}
+    </section>
+  )
+}
+
+function Settings({ imports }: { imports: ParsedReport[] }) {
   const [royalty, setRoyalty] = useState('4')
   const [gst, setGst] = useState('5')
+  const detectedOutlets = importedOutlets(imports)
   return (
     <section><div className="page-heading"><div><h1>Settings</h1><p>Mappings, users and P&L rules</p></div></div>
       <div className="settings-grid">
-        <div className="table-card"><h2>Outlet platform IDs</h2><table><thead><tr><th>Outlet</th><th>Orderloop</th><th>Zomato</th><th>Swiggy</th></tr></thead><tbody>{outlets.map((outlet) => <tr key={outlet}><td>{outlet}</td><td><input defaultValue={`OL-TEST-${outlet.slice(0, 3).toUpperCase()}`} /></td><td><input defaultValue={`ZM-TEST-${outlet.slice(0, 3).toUpperCase()}`} /></td><td><input defaultValue={`SW-TEST-${outlet.slice(0, 3).toUpperCase()}`} /></td></tr>)}</tbody></table></div>
+        <div className="table-card"><h2>Outlet IDs detected from uploads</h2><table><thead><tr><th>Outlet</th><th>Source report</th><th>Restaurant ID</th></tr></thead><tbody>{detectedOutlets.map((outlet) => {
+          const report = imports.find((item) => item.outlet === outlet && item.restaurantId)
+          return <tr key={outlet}><td>{outlet}</td><td>{report ? reportLabel(report.reportType) : 'No ID field in uploaded reports'}</td><td>{report?.restaurantId ?? '—'}</td></tr>
+        })}</tbody></table>
+          {detectedOutlets.length === 0 && <p>Upload a report to detect outlet names and any restaurant IDs included in its labeled columns. IDs are not guessed.</p>}
+        </div>
         <div className="table-card"><h2>P&L settings</h2><label>Royalty %<input type="number" value={royalty} onChange={(event) => setRoyalty(event.target.value)} /></label><label>GST % (revenue ex-GST)<input type="number" value={gst} onChange={(event) => setGst(event.target.value)} /></label><label>Royalty base<select><option>Net sales ex-GST</option></select></label><button onClick={() => alert(`Saved: royalty ${royalty}%, GST ${gst}%`)}>Save settings</button></div>
         <div className="table-card"><h2>Users & roles</h2><table><thead><tr><th>User</th><th>Role</th><th>Outlets</th></tr></thead><tbody><tr><td>admin@example.com</td><td>Owner/admin</td><td>All outlets</td></tr><tr><td>manager@example.com</td><td>Outlet manager</td><td>Prahladnagar</td></tr></tbody></table></div>
       </div>

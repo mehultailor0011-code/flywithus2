@@ -16,6 +16,7 @@ describe('report imports', () => {
       'Order ID',
       'Order Date',
       'Res. name',
+      'Res. ID',
       'Order type',
       'Order status (Delivered/ Cancelled/ Rejected)',
       'Net order value',
@@ -23,13 +24,14 @@ describe('report imports', () => {
       'Subtotal (items total)',
       'Total GST collected',
     ])
-    sheet.addRow(['12345', '2026-12-01', 'Test outlet', 'Delivery', 'Delivered', 500, 400, 450, 25])
+    sheet.addRow(['12345', '2026-12-01', 'Test outlet', 19711677, 'Delivery', 'Delivered', 500, 400, 450, 25])
 
     const bytes = await workbook.xlsx.writeBuffer()
     const file = new File([new Uint8Array(bytes)], 'Zomato_2026-12-01.xlsx')
     const report = await parseReport(file, 'hash')
 
     expect(report.reportType).toBe('zomato-settlement')
+    expect(report.restaurantId).toBe('19711677')
     expect(report.rows).toHaveLength(1)
     expect(report.rows[0]).toMatchObject({
       date: '2026-12-01',
@@ -91,5 +93,38 @@ describe('report imports', () => {
     expect(restored.periodEnd).toBe('2026-12-05')
     expect(restored.rows[0]).toMatchObject({ date: '2026-12-01', outlet: 'Prahladnagar' })
     expect(restored.rows[1]).toMatchObject({ date: '2026-12-05', outlet: 'Prahladnagar' })
+  })
+
+  it('imports daily outlet payment modes without treating the all-outlets total as another outlet', async () => {
+    const workbook = new ExcelJS.Workbook()
+    workbook.addWorksheet('Overview').addRow(['Outlet(s)', 'PRAHLADNAGAR'])
+    const sheet = workbook.addWorksheet('Payment Mode Breakdown')
+    sheet.addRow([
+      'Outlet', 'Date', 'POS (Card)', 'POS (Cash)', 'POS (UPI)', 'Mobile App (Online)',
+      'Swiggy', 'Toing', 'Zomato', 'Collected', 'Refund: POS (Card)', 'Refund: POS (Cash)',
+      'Refund: POS (UPI)', 'Refund: Mobile App (Online)', 'Refunds', 'Total',
+    ])
+    sheet.addRow([
+      'PRAHLADNAGAR', '01-Dec-2026', 1275, 5098, 8047, 11587.91,
+      1515.75, 973, 3490.85, 31987.51, 0, 0, 0, 0, 0, 31987.51,
+    ])
+    sheet.addRow([
+      'All outlets', null, 1275, 5098, 8047, 11587.91,
+      1515.75, 973, 3490.85, 31987.51, 0, 0, 0, 0, 0, 31987.51,
+    ])
+
+    const bytes = await workbook.xlsx.writeBuffer()
+    const file = new File([new Uint8Array(bytes)], 'mode-summary_2026-12-01_2026-12-05.xlsx')
+    const report = await parseReport(file, 'mode-summary-hash')
+
+    expect(report.reportType).toBe('payment-mode-summary')
+    expect(report.outlet).toBe('Prahladnagar')
+    expect(report.restaurantId).toBeNull()
+    expect(report.rows).toHaveLength(1)
+    expect(report.rows[0]).toMatchObject({
+      date: '2026-12-01',
+      amountPaise: 3198751,
+      outlet: 'Prahladnagar',
+    })
   })
 })

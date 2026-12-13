@@ -1,6 +1,6 @@
 # Sample report columns
 
-These columns were read from the six workbooks supplied in the conversation. The attached files are not checked into the repository.
+These columns were read from the workbooks supplied in the conversation. The attached files are not checked into the repository.
 
 ## Orderloop: `register_2026-12-01_2026-12-05.xlsx`
 
@@ -27,6 +27,14 @@ These columns were read from the six workbooks supplied in the conversation. The
 - **Overview:** Report, Outlet(s), Period, Cash Drops, Petty Expenses, Over-cap Expenses, Total Out of Drawer.
 - **Custodians & Override Approvers:** Outlet, Expense Cap, Daily Expense Limit, Cash-drop Custodian, Expense Limit Over-ride, Drops, Expenses.
 - **Cash Movements:** Day, Time, Outlet, Type, Detail, By, Amount.
+
+## Orderloop: `mode-summary_2026-12-01_2026-12-05.xlsx`
+
+- **Overview:** Report Metadata, Report, Outlet(s), Period, Channels, Platforms, Data state, Currency / grouping, KPI values.
+- **Tender Mix:** Tender, Group, Amount, Refund, Net, Transactions, Share, Avg Ticket.
+- **Payment Mode by Outlet:** Outlet, Collected, Refund, Net.
+- **Payment Mode Breakdown:** Outlet, Date, POS (Card), POS (Cash), POS (UPI), Mobile App (Online), Swiggy, Toing, Zomato, Collected, per-mode refund columns, Refunds, Total.
+- This report includes outlet names and daily payment-mode totals, but no restaurant ID column. Use the outlet name for reconciliation; do not fabricate an ID.
 
 ## Zomato: `Zomato_Settlement_Report_19711677_30 Nov 2026_06 Dec 2026.xlsx`
 
