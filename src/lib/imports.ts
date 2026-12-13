@@ -178,6 +178,29 @@ function overviewValue(workbook: ExcelJS.Workbook, label: string): string {
   return ''
 }
 
+function summaryValue(workbook: ExcelJS.Workbook, label: string): string {
+  for (const sheet of workbook.worksheets) {
+    if (!normalized(sheet.name).includes('summary')) continue
+    let found = ''
+    sheet.eachRow((row, rowNumber) => {
+      row.eachCell((cell, columnNumber) => {
+        if (normalized(cellText(cell.value)) !== normalized(label)) return
+        for (let nextColumn = columnNumber + 1; nextColumn <= row.cellCount; nextColumn += 1) {
+          const value = cellText(row.getCell(nextColumn).value)
+          if (value) {
+            found = value
+            return
+          }
+        }
+        const below = cellText(sheet.getRow(rowNumber + 1).getCell(columnNumber).value)
+        if (below) found = below
+      })
+    })
+    if (found) return found
+  }
+  return ''
+}
+
 function isRestaurantIdLabel(value: string): boolean {
   return ['restaurant id', 'res id', 'rest id', 'outlet id', 'store id', 'restaurant rid'].includes(normalized(value))
 }
@@ -370,6 +393,26 @@ function nonEmptyDataRows(table: SheetTable): ExcelJS.Row[] {
   return rows
 }
 
+function orderLevelColumns(workbook: ExcelJS.Workbook): string[] {
+  const sheet = workbook.worksheets.find((worksheet) => normalized(worksheet.name).includes('order level'))
+  if (!sheet) return []
+
+  const knownLabels = ['Order ID', 'Order Date', 'Net order value', 'Item Total', 'Net Bill Value']
+  let bestHeaders: string[] = []
+  let bestScore = 0
+  for (let rowNumber = 1; rowNumber <= Math.min(sheet.rowCount, 100); rowNumber += 1) {
+    const headers = Array.from({ length: sheet.getRow(rowNumber).cellCount }, (_, index) =>
+      cellText(sheet.getRow(rowNumber).getCell(index + 1).value),
+    ).filter(Boolean)
+    const score = headers.filter((header) => knownLabels.some((label) => headerMatches(header, label))).length
+    if (score > bestScore) {
+      bestHeaders = headers
+      bestScore = score
+    }
+  }
+  return bestHeaders
+}
+
 export async function parseReport(file: File, hash: string): Promise<ParsedReport> {
   const workbook = new ExcelJS.Workbook()
   await workbook.xlsx.load(await file.arrayBuffer())
@@ -464,20 +507,29 @@ export async function parseReport(file: File, hash: string): Promise<ParsedRepor
     return report(file, hash, 'food-cost-template', foodCostTable, rows, overviewOutlet, [], restaurantId)
   }
 
-  const zomatoTable = findTable(workbook, 'Order Level', [
-    'Order ID', 'Order Date', 'Order status', 'Res. name', 'Net order value',
-  ])
+  const zomatoTable = findTable(workbook, 'Order Level', ['Order ID', 'Order Date', 'Net order value'])
   if (zomatoTable) {
+    const orderDate = findHeader(zomatoTable.headers, ['Order Date'])
+    const outlet = findHeader(zomatoTable.headers, ['Res. name', 'Restaurant name', 'Outlet name'])
+    const status = findHeader(zomatoTable.headers, ['Order status', 'Order Status'])
+    const subtotal = findHeader(zomatoTable.headers, ['Subtotal (items total)', 'Subtotal (item total)', 'Item subtotal'])
+    const payout = findHeader(zomatoTable.headers, ['Order level Payout'])
+    const gst = findHeader(zomatoTable.headers, ['Total GST collected'])
     const rows = nonEmptyDataRows(zomatoTable)
       .filter((row) => valueAt(row, zomatoTable.headers, 'Order ID') && /^\d+$/.test(valueAt(row, zomatoTable.headers, 'Order ID')))
       .map((row) => makeRow(file.name, row, zomatoTable.headers, {
-        date: 'Order Date', outlet: 'Res. name', channel: 'Order type', reference: 'Order ID',
-        status: 'Order status', sales: 'Net order value',
-        payout: 'Order level Payout', amount: 'Subtotal (items total)', gst: 'Total GST collected',
+        date: orderDate, outlet, channel: findHeader(zomatoTable.headers, ['Order type']), reference: 'Order ID',
+        status, sales: 'Net order value',
+        payout, amount: subtotal, gst,
       }))
     if (rows.some((row) => !row.date)) warnings.push('Some order dates could not be determined.')
+    if (!outlet) warnings.push('No restaurant-name column was found in Order Level; the outlet name is read from Summary or must be selected before saving.')
+    if (!status) warnings.push('No order-status column was found; delivery/cancellation status is unavailable.')
+    if (!subtotal) warnings.push('No subtotal (items total) column was found.')
+    if (!payout) warnings.push('No Order level Payout column was found.')
+    if (!gst) warnings.push('No Total GST collected column was found.')
     warnings.push('The supplied Zomato Summary contains #REF! values; this preview uses Order Level data instead.')
-    return report(file, hash, 'zomato-settlement', zomatoTable, rows, '', warnings, restaurantId)
+    return report(file, hash, 'zomato-settlement', zomatoTable, rows, outlet ? '' : summaryValue(workbook, 'Res Name'), warnings, restaurantId)
   }
 
   const swiggyTable = findTable(workbook, 'Order Level', [
@@ -497,7 +549,12 @@ export async function parseReport(file: File, hash: string): Promise<ParsedRepor
     return report(file, hash, 'swiggy-settlement', swiggyTable, rows, swiggyOutletFromSummary(workbook), warnings, restaurantId)
   }
 
-  throw new Error(`Could not recognize this workbook. Sheets found: ${workbook.worksheets.map((sheet) => sheet.name).join(', ') || 'none'}`)
+  const sheetNames = workbook.worksheets.map((sheet) => sheet.name).join(', ') || 'none'
+  const detectedHeaders = orderLevelColumns(workbook)
+  const orderLevelHint = detectedHeaders.length
+    ? ` Order Level columns detected: ${detectedHeaders.join(' · ')}.`
+    : ''
+  throw new Error(`Could not recognize this workbook. Sheets found: ${sheetNames}.${orderLevelHint}`)
 }
 
 function canonicalOutletName(outlet: string, fileName: string): string {

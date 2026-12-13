@@ -42,6 +42,28 @@ describe('report imports', () => {
     })
   })
 
+  it('recognizes Zomato order sheets when optional columns differ or are absent', async () => {
+    const workbook = new ExcelJS.Workbook()
+    workbook.addWorksheet('Summary').addRow(['Res Name', 'La Milano Prahladnagar'])
+    const sheet = workbook.addWorksheet('Order Level')
+    sheet.addRow(['S.No.', 'Order ID', 'Order Date', 'Res. ID', 'Net order value'])
+    sheet.addRow([1, '12345', '2026-12-01', 19711677, 500])
+
+    const bytes = await workbook.xlsx.writeBuffer()
+    const file = new File([new Uint8Array(bytes)], 'Zomato_Settlement_Report.xlsx')
+    const report = await parseReport(file, 'hash')
+
+    expect(report.reportType).toBe('zomato-settlement')
+    expect(report.outlet).toBe('Prahladnagar')
+    expect(report.rows[0]).toMatchObject({
+      reference: '12345',
+      salesPaise: 50000,
+      amountPaise: null,
+      status: '',
+    })
+    expect(report.warnings).toContain('No order-status column was found; delivery/cancellation status is unavailable.')
+  })
+
   it('recognizes the Swiggy annexure, outlet ID, and the reported net-order and subtotal fields', async () => {
     const workbook = new ExcelJS.Workbook()
     const summary = workbook.addWorksheet('Summary')
