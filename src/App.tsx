@@ -38,7 +38,8 @@ const outlets = ['Prahladnagar', 'Bodakdev']
 const screens: Screen[] = ['Dashboard', 'Uploads', 'Matching', 'Food cost', 'Expenses', 'Cash Inward', 'Tally', 'Settings']
 
 function reportHasMappedOutlet(report: ParsedReport): boolean {
-  return Boolean(report.outlet && report.outlet !== 'Unknown outlet')
+  const reportOutlet = report.outlet.toLowerCase().replace(/[^a-z0-9]/g, '')
+  return outlets.some((outlet) => outlet.toLowerCase().replace(/[^a-z0-9]/g, '') === reportOutlet)
 }
 
 function importedOutlets(imports: ParsedReport[]): string[] {
@@ -604,8 +605,9 @@ function ReportPreview({ report, onOutletChange, onRemove }: {
 }) {
   const shownRows = report.rows.slice(0, 8)
   const asMoney = (value: number | null) => value === null ? '—' : formatPaise(value)
-  const outletChoices = [...new Set([...outlets, ...importedOutlets([report])])]
-  const selectedOutlet = outletChoices.find((outlet) => report.outlet.toLowerCase().includes(outlet.toLowerCase())) ?? ''
+  const selectedOutlet = outlets.find((outlet) =>
+    outlet.toLowerCase().replace(/[^a-z0-9]/g, '') === report.outlet.toLowerCase().replace(/[^a-z0-9]/g, ''),
+  ) ?? ''
   return (
     <div className="table-card report-preview">
       <div className="preview-heading">
@@ -615,9 +617,10 @@ function ReportPreview({ report, onOutletChange, onRemove }: {
       <label className="outlet-mapping">Save under outlet
         <select value={selectedOutlet} onChange={(event) => onOutletChange(event.target.value)}>
           <option value="">Select outlet…</option>
-          {outletChoices.map((outlet) => <option key={outlet} value={outlet}>{outlet}</option>)}
+          {outlets.map((outlet) => <option key={outlet} value={outlet}>{outlet}</option>)}
         </select>
       </label>
+      {!selectedOutlet && <p className="warning-text">“{report.outlet}” is the restaurant name from the report, not a configured outlet. Select the matching outlet before saving.</p>}
       <p className="detected-columns"><strong>Restaurant ID:</strong> {report.restaurantId ?? 'Not included in this report; using outlet name when available.'}</p>
       <p className="detected-columns"><strong>Detected columns:</strong> {report.columns.join(' · ')}</p>
       {report.warnings.map((warning) => <p className="warning-text" key={warning}>{warning}</p>)}
