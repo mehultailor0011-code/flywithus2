@@ -10,11 +10,11 @@ A React + Vite + TypeScript and Supabase MVP for outlet sales, platform settleme
    npm install
    ```
 3. Create a project at https://supabase.com.
-4. In the Supabase SQL editor or CLI, apply:
+4. In the Supabase SQL editor or CLI, apply both migrations:
    ```bash
    supabase db push
    ```
-   The migration is [supabase/migrations/202612130001_initial_schema.sql](supabase/migrations/202612130001_initial_schema.sql).
+   The migrations are [supabase/migrations/202612130001_initial_schema.sql](supabase/migrations/202612130001_initial_schema.sql) and [supabase/migrations/202612130002_persist_parsed_reports.sql](supabase/migrations/202612130002_persist_parsed_reports.sql).
 5. Copy `.env.example` to `.env` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` from Supabase Project Settings > API.
 6. Create a Supabase auth user and set a matching profile role with SQL:
    ```sql
@@ -27,7 +27,9 @@ A React + Vite + TypeScript and Supabase MVP for outlet sales, platform settleme
    ```
 8. Open the Vite URL printed in the terminal.
 
-Without `.env`, the app starts in demo mode and login accepts any email/password.
+The app requires Supabase configuration and a valid Supabase Auth user. Without `.env`, sign-in and data changes are disabled; the app never falls back to browser-only persistence.
+
+Uploaded parsed reports, cash inward totals/denominations, and manually entered food costs are stored in Supabase. Existing browser-only reports and cash/food-cost entries are copied to Supabase after sign-in when they validate and the user's role/outlet permissions allow it; the legacy browser entries are removed only after successful migration.
 
 ## Commands
 

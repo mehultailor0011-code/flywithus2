@@ -12,18 +12,27 @@ import {
 } from './lib/money'
 import { matchPlatformOrder } from './lib/match'
 import { exportCsv } from './lib/exportCsv'
-import { channelFromRegister, normalizeSavedReports, parseMoneyToPaise, parseReport, reportLabel } from './lib/imports'
+import { channelFromRegister, parseMoneyToPaise, parseReport, reportLabel } from './lib/imports'
 import type { ParsedReport, ReportType } from './lib/imports'
 import FlyWithUsLoader from './components/FlyWithUsLoader'
+import {
+  loadCloudCashInward,
+  loadCloudManualFoodCosts,
+  loadCloudReports,
+  migrateLegacyBrowserData,
+  saveCloudCashInward,
+  saveCloudManualFoodCost,
+  saveCloudReports,
+  deleteCloudReport,
+  deleteCloudManualFoodCost,
+} from './lib/cloudStorage'
+import type { CashInwardState, ManualFoodCost } from './lib/cloudStorage'
 
 type Screen = 'Dashboard' | 'Uploads' | 'Matching' | 'Food cost' | 'Expenses' | 'Cash Inward' | 'Tally' | 'Settings'
 type FoodCostChange = { outlet: string; item: string; variant: string; cost: number; effective: string }
 
 const outlets = ['Prahladnagar', 'Bodakdev']
 const screens: Screen[] = ['Dashboard', 'Uploads', 'Matching', 'Food cost', 'Expenses', 'Cash Inward', 'Tally', 'Settings']
-const savedImportsKey = 'flywithus.saved-imports.v1'
-const cashInwardStorageKey = 'flywithus.cash-inward.v1'
-const cashDateStorageKey = 'flywithus.cash-date.v1'
 
 function reportHasMappedOutlet(report: ParsedReport): boolean {
   return Boolean(report.outlet && report.outlet !== 'Unknown outlet')
@@ -51,120 +60,92 @@ function latestPaymentModeDate(imports: ParsedReport[]): string {
     .at(-1) ?? ''
 }
 
-function selectedCashDate(imports: ParsedReport[]): string {
-  try {
-    return localStorage.getItem(cashDateStorageKey) || latestPaymentModeDate(imports) || latestImportedDate(imports)
-  } catch (error) {
-    console.error('Could not read selected cash date:', error)
-    return latestPaymentModeDate(imports) || latestImportedDate(imports)
-  }
-}
-
 function cashInwardKey(date: string, outlet: string): string {
   return `${date}|${outlet}`
 }
 
-function restoreCashInward(): {
-  values: Record<string, number>
-  denominations: Record<string, Record<string, number>>
-  error: string
-} {
-  try {
-    const saved = localStorage.getItem(cashInwardStorageKey)
-    if (!saved) return { values: {}, denominations: {}, error: '' }
-    const parsed: unknown = JSON.parse(saved)
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('Saved cash inward values have an unexpected format.')
-    }
-    const stored = parsed as Record<string, unknown>
-    const isCurrentFormat = 'values' in stored && 'denominations' in stored
-    const rawValues = isCurrentFormat ? stored.values : stored
-    if (!rawValues || typeof rawValues !== 'object' || Array.isArray(rawValues)) {
-      throw new Error('Saved cash inward values have an unexpected format.')
-    }
-    const values: Record<string, number> = {}
-    for (const [key, amount] of Object.entries(rawValues)) {
-      if (typeof amount !== 'number' || !Number.isSafeInteger(amount) || amount < 0) {
-        throw new Error('Saved cash inward values have an unexpected format.')
-      }
-      values[key] = amount
-    }
-    const denominations: Record<string, Record<string, number>> = {}
-    if (isCurrentFormat) {
-      if (!stored.denominations || typeof stored.denominations !== 'object' || Array.isArray(stored.denominations)) {
-        throw new Error('Saved cash denomination counts have an unexpected format.')
-      }
-      for (const [key, counts] of Object.entries(stored.denominations)) {
-        if (!counts || typeof counts !== 'object' || Array.isArray(counts)) {
-          throw new Error('Saved cash denomination counts have an unexpected format.')
-        }
-        const validCounts: Record<string, number> = {}
-        for (const [denomination, count] of Object.entries(counts)) {
-          if (!cashDenominations.some((value) => value === Number(denomination)) ||
-            typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
-            throw new Error('Saved cash denomination counts have an unexpected format.')
-          }
-          validCounts[denomination] = count
-        }
-        denominations[key] = validCounts
-      }
-    }
-    return { values, denominations, error: '' }
-  } catch (error) {
-    console.error('Could not restore cash inward values:', error)
-    return { values: {}, denominations: {}, error: 'Cash inward values could not be loaded from this browser.' }
-  }
-}
-
-function isParsedReport(value: unknown): value is ParsedReport {
-  if (!value || typeof value !== 'object') return false
-  const report = value as Record<string, unknown>
-  return typeof report.hash === 'string' &&
-    typeof report.fileName === 'string' &&
-    typeof report.reportType === 'string' &&
-    Array.isArray(report.rows) &&
-    Array.isArray(report.columns)
-}
-
-function restoreSavedImports(): { imports: ParsedReport[]; error: string } {
-  try {
-    const saved = localStorage.getItem(savedImportsKey)
-    if (!saved) return { imports: [], error: '' }
-    const parsed: unknown = JSON.parse(saved)
-    if (!Array.isArray(parsed) || !parsed.every(isParsedReport)) {
-      throw new Error('Saved import data has an unexpected format.')
-    }
-    return { imports: normalizeSavedReports(parsed), error: '' }
-  } catch (error) {
-    console.error('Could not restore saved imports:', error)
-    return {
-      imports: [],
-      error: 'Saved imports could not be loaded from this browser. Check browser storage and reload.',
-    }
-  }
-}
-
 function App() {
   const [authed, setAuthed] = useState(false)
+  const [userId, setUserId] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [authError, setAuthError] = useState('')
   const [screen, setScreen] = useState<Screen>('Dashboard')
-  const [restoredImports] = useState(restoreSavedImports)
-  const [savedImports, setSavedImports] = useState(restoredImports.imports)
-  const storageError = restoredImports.error
+  const [savedImports, setSavedImports] = useState<ParsedReport[]>([])
+  const [cashState, setCashState] = useState<CashInwardState>({ values: {}, denominations: {} })
+  const [manualFoodCosts, setManualFoodCosts] = useState<ManualFoodCost[]>([])
+  const [dataLoading, setDataLoading] = useState(false)
+  const [dataError, setDataError] = useState('')
+  const [dataNotice, setDataNotice] = useState('')
 
   useEffect(() => {
     if (!supabase) return
-    supabase.auth.getSession().then(({ data }) => setAuthed(Boolean(data.session)))
-    const { data } = supabase.auth.onAuthStateChange((_event, session) => setAuthed(Boolean(session)))
-    return () => data.subscription.unsubscribe()
+    let active = true
+    supabase.auth.getSession().then(({ data, error }) => {
+      if (!active) return
+      if (error) setAuthError(error.message)
+      setUserId(data.session?.user.id ?? '')
+      setAuthed(Boolean(data.session))
+      setDataLoading(Boolean(data.session))
+    })
+    const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUserId(session?.user.id ?? '')
+      setAuthed(Boolean(session))
+      setDataLoading(Boolean(session))
+      setDataError('')
+      setDataNotice('')
+      if (!session) {
+        setSavedImports([])
+        setCashState({ values: {}, denominations: {} })
+        setManualFoodCosts([])
+      }
+    })
+    return () => {
+      active = false
+      data.subscription.unsubscribe()
+    }
   }, [])
+
+  useEffect(() => {
+    if (!userId) return
+    let active = true
+    void (async () => {
+      let migrationNotice = ''
+      try {
+        migrationNotice = await migrateLegacyBrowserData(userId)
+      } catch (error) {
+        console.error('Could not migrate all legacy browser data to Supabase:', error)
+        migrationNotice = error instanceof Error
+          ? `Some old browser-only data was not migrated: ${error.message}`
+          : 'Some old browser-only data was not migrated. See the browser console.'
+      }
+      try {
+        const [reports, cash, foodCosts] = await Promise.all([
+          loadCloudReports(),
+          loadCloudCashInward(),
+          loadCloudManualFoodCosts(),
+        ])
+        if (!active) return
+        setSavedImports(reports)
+        setCashState(cash)
+        setManualFoodCosts(foodCosts)
+        setDataNotice(migrationNotice)
+      } catch (error) {
+        if (!active) return
+        console.error('Could not synchronize app data with Supabase:', error)
+        setDataError(error instanceof Error ? error.message : 'Could not load app data from Supabase.')
+      } finally {
+        if (active) setDataLoading(false)
+      }
+    })()
+    return () => { active = false }
+  }, [userId])
 
   async function login(event: FormEvent) {
     event.preventDefault()
+    setAuthError('')
     if (!supabase) {
-      setAuthed(true)
+      setAuthError('Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY before signing in.')
       return
     }
     const { error } = await supabase.auth.signInWithPassword({ email, password })
@@ -172,39 +153,68 @@ function App() {
   }
 
   async function logout() {
-    if (supabase) await supabase.auth.signOut()
+    if (supabase) {
+      const { error } = await supabase.auth.signOut()
+      if (error) {
+        setAuthError(error.message)
+        return
+      }
+    }
     setAuthed(false)
+    setUserId('')
   }
 
-  function persistImports(next: ParsedReport[]): string {
+  async function persistReport(nextReport: ParsedReport): Promise<string> {
+    if (!userId) return 'Sign in to Supabase before saving report data.'
     try {
-      localStorage.setItem(savedImportsKey, JSON.stringify(next))
-      setSavedImports(next)
+      await saveCloudReports([nextReport], userId)
+      setSavedImports((current) => {
+        const index = current.findIndex((report) =>
+          report.hash === nextReport.hash && report.reportType === nextReport.reportType &&
+          report.outlet === nextReport.outlet,
+        )
+        if (index < 0) return [...current, nextReport]
+        return current.map((report, rowIndex) => rowIndex === index ? nextReport : report)
+      })
       return ''
     } catch (error) {
-      console.error('Could not save imports:', error)
-      return 'Could not save in this browser. Check available storage and try again.'
+      console.error('Could not persist report in Supabase:', error)
+      return error instanceof Error ? error.message : 'Could not save report data to Supabase.'
     }
   }
 
-  function saveImports(reports: ParsedReport[]) {
+  async function saveImports(reports: ParsedReport[]) {
     const hashes = new Set(savedImports.map((item) => item.hash))
     const additions = reports.filter((report) => !hashes.has(report.hash))
     if (!additions.length) return { saved: 0, error: 'These files were already saved.' }
-    const next = [...savedImports, ...additions]
-    const error = persistImports(next)
-    return error ? { saved: 0, error } : { saved: additions.length, error: '' }
+    if (!userId) return { saved: 0, error: 'Sign in to Supabase before saving reports.' }
+    try {
+      await saveCloudReports(additions, userId)
+      setSavedImports((current) => [...current, ...additions])
+      return { saved: additions.length, error: '' }
+    } catch (error) {
+      console.error('Could not save reports in Supabase:', error)
+      return { saved: 0, error: error instanceof Error ? error.message : 'Could not save reports to Supabase.' }
+    }
   }
 
-  function removeSavedImport(hash: string) {
-    const next = savedImports.filter((report) => report.hash !== hash)
-    const error = persistImports(next)
-    if (error) console.error('Could not remove saved import:', error)
-    return error ? 'Could not remove this saved import from browser storage.' : ''
+  async function removeSavedImport(hash: string) {
+    const report = savedImports.find((item) => item.hash === hash)
+    if (!report) return 'Could not find this report in Supabase data.'
+    try {
+      await deleteCloudReport(report)
+      setSavedImports((current) => current.filter((item) => item.hash !== hash))
+      return ''
+    } catch (error) {
+      console.error('Could not remove report from Supabase:', error)
+      return error instanceof Error ? error.message : 'Could not remove report from Supabase.'
+    }
   }
 
-  function updateFoodCostRow(hash: string, rowIndex: number, update: FoodCostChange): string {
-    const next = savedImports.map((report) => report.hash !== hash ? report : {
+  async function updateFoodCostRow(hash: string, rowIndex: number, update: FoodCostChange): Promise<string> {
+    const report = savedImports.find((item) => item.hash === hash)
+    if (!report) return 'Could not find this imported report in Supabase.'
+    const updatedReport = {
       ...report,
       rows: report.rows.map((row, index) => index !== rowIndex ? row : {
         ...row,
@@ -214,16 +224,58 @@ function App() {
         amountPaise: update.cost,
         date: update.effective || row.date,
       }),
-    })
-    return persistImports(next)
+    }
+    return persistReport(updatedReport)
   }
 
-  function removeFoodCostRow(hash: string, rowIndex: number): string {
-    const next = savedImports.map((report) => report.hash !== hash ? report : {
-      ...report,
-      rows: report.rows.filter((_, index) => index !== rowIndex),
-    })
-    return persistImports(next)
+  async function removeFoodCostRow(hash: string, rowIndex: number): Promise<string> {
+    const report = savedImports.find((item) => item.hash === hash)
+    if (!report) return 'Could not find this imported report in Supabase.'
+    return persistReport({ ...report, rows: report.rows.filter((_, index) => index !== rowIndex) })
+  }
+
+  async function addManualFoodCost(row: ManualFoodCost): Promise<string> {
+    try {
+      await saveCloudManualFoodCost(row)
+      setManualFoodCosts((current) => [...current, row])
+      return ''
+    } catch (error) {
+      console.error('Could not save manual food cost in Supabase:', error)
+      return error instanceof Error ? error.message : 'Could not save food cost to Supabase.'
+    }
+  }
+
+  async function updateManualFoodCost(row: ManualFoodCost): Promise<string> {
+    try {
+      await saveCloudManualFoodCost(row)
+      setManualFoodCosts((current) => current.map((item) => item.id === row.id ? row : item))
+      return ''
+    } catch (error) {
+      console.error('Could not update manual food cost in Supabase:', error)
+      return error instanceof Error ? error.message : 'Could not update food cost in Supabase.'
+    }
+  }
+
+  async function removeManualFoodCost(id: string): Promise<string> {
+    try {
+      await deleteCloudManualFoodCost(id)
+      setManualFoodCosts((current) => current.filter((item) => item.id !== id))
+      return ''
+    } catch (error) {
+      console.error('Could not remove manual food cost from Supabase:', error)
+      return error instanceof Error ? error.message : 'Could not remove food cost from Supabase.'
+    }
+  }
+
+  async function saveCashInward(date: string, state: CashInwardState): Promise<string> {
+    try {
+      await saveCloudCashInward(date, importedOutlets(savedImports), state)
+      setCashState(state)
+      return ''
+    } catch (error) {
+      console.error('Could not save cash inward in Supabase:', error)
+      return error instanceof Error ? error.message : 'Could not save cash inward to Supabase.'
+    }
   }
 
   if (!authed) return <Login email={email} password={password} setEmail={setEmail} setPassword={setPassword} error={authError} login={login} demo={!supabase} />
@@ -237,18 +289,24 @@ function App() {
       </aside>
       <main>
         <Topbar />
-        {storageError && <div className="storage-warning">{storageError}</div>}
+        {dataLoading && <div className="storage-warning">Loading saved reports and cash inward from Supabase…</div>}
+        {dataError && <div className="storage-warning">{dataError}</div>}
+        {dataNotice && <div className="notice storage-warning">{dataNotice}</div>}
         {screen === 'Dashboard' && <Dashboard imports={savedImports} />}
-        {screen === 'Uploads' && <Uploads imports={savedImports} onSave={saveImports} onRemoveSaved={removeSavedImport} />}
+        {screen === 'Uploads' && <Uploads imports={savedImports} onSave={saveImports} onRemoveSaved={removeSavedImport} disabled={dataLoading || Boolean(dataError)} />}
         {screen === 'Matching' && <Matching />}
         {screen === 'Food cost' && <FoodCost
           imports={savedImports}
+          manualRows={manualFoodCosts}
+          onAddManualRow={addManualFoodCost}
+          onUpdateManualRow={updateManualFoodCost}
+          onRemoveManualRow={removeManualFoodCost}
           onUpdateImportedRow={updateFoodCostRow}
           onRemoveImportedRow={removeFoodCostRow}
         />}
         {screen === 'Expenses' && <Expenses />}
-        {screen === 'Cash Inward' && <CashInward imports={savedImports} />}
-        {screen === 'Tally' && <Tally imports={savedImports} />}
+        {screen === 'Cash Inward' && <CashInward imports={savedImports} cashState={cashState} onSave={saveCashInward} disabled={dataLoading || Boolean(dataError)} />}
+        {screen === 'Tally' && <Tally imports={savedImports} cashState={cashState} />}
         {screen === 'Settings' && <Settings imports={savedImports} />}
       </main>
     </div>
@@ -264,11 +322,11 @@ function Login({ email, password, setEmail, setPassword, error, login, demo }: {
       <form className="login-card" onSubmit={login}>
         <img className="login-logo" src="/brand/flywithus-wordmark.png" alt="Fly with Us Growth" />
         <p>AI Restaurant Profit &amp; Loss Analyzer</p>
-        {demo && <div className="notice">Demo mode: Supabase is not configured. Use any email and password.</div>}
-        <label>Email<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required={!demo} /></label>
-        <label>Password<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} required={!demo} /></label>
+        {demo && <div className="error">Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to use the app.</div>}
+        <label>Email<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required disabled={demo} /></label>
+        <label>Password<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} required disabled={demo} /></label>
         {error && <div className="error">{error}</div>}
-        <button type="submit">Sign in</button>
+        <button type="submit" disabled={demo}>Sign in</button>
       </form>
     </div>
   )
@@ -378,10 +436,11 @@ function Card({ title, value, accent = false }: { title: string; value: string; 
   return <div className={accent ? 'card accent' : 'card'}><span>{title}</span><strong>{value}</strong></div>
 }
 
-function Uploads({ imports, onSave, onRemoveSaved }: {
+function Uploads({ imports, onSave, onRemoveSaved, disabled }: {
   imports: ParsedReport[]
-  onSave: (reports: ParsedReport[]) => { saved: number; error: string }
-  onRemoveSaved: (hash: string) => string
+  onSave: (reports: ParsedReport[]) => Promise<{ saved: number; error: string }>
+  onRemoveSaved: (hash: string) => Promise<string>
+  disabled: boolean
 }) {
   const [pending, setPending] = useState<{ key: string; fileName: string; report?: ParsedReport; error?: string }[]>([])
   const [message, setMessage] = useState('')
@@ -416,16 +475,28 @@ function Uploads({ imports, onSave, onRemoveSaved }: {
     setBusy(false)
   }
 
-  function saveSelected() {
+  async function saveSelected() {
     const reports = pending.flatMap((item) => item.report ? [item.report] : [])
-    const result = onSave(reports)
-    setMessage(result.error || `Saved ${result.saved} report file${result.saved === 1 ? '' : 's'} in this browser. You can add missing platform reports later.`)
-    if (result.saved) setPending((current) => current.filter((item) => !item.report || !reports.includes(item.report)))
+    setBusy(true)
+    setMessage('')
+    try {
+      const result = await onSave(reports)
+      setMessage(result.error || `Saved ${result.saved} report file${result.saved === 1 ? '' : 's'} to Supabase. You can add missing platform reports later.`)
+      if (result.saved) setPending((current) => current.filter((item) => !item.report || !reports.includes(item.report)))
+    } finally {
+      setBusy(false)
+    }
   }
 
-  function removeSaved(hash: string, fileName: string) {
+  async function removeSaved(hash: string, fileName: string) {
     if (!window.confirm(`Remove saved file "${fileName}" and exclude its data from the dashboard?`)) return
-    setMessage(onRemoveSaved(hash) || `Removed ${fileName}.`)
+    setBusy(true)
+    try {
+      const error = await onRemoveSaved(hash)
+      setMessage(error || `Removed ${fileName} from Supabase.`)
+    } finally {
+      setBusy(false)
+    }
   }
 
   return (
@@ -435,13 +506,13 @@ function Uploads({ imports, onSave, onRemoveSaved }: {
         <strong>1. Select one or more Excel reports</strong>
         <p>Supported reports: Orderloop register, item sales, by-channel, payment mode summary, cash movements, food cost template, Zomato settlement, and Swiggy/Toing settlement.</p>
         <p>Selected files are only staged until you press Save. Remove a wrong file before saving. Saving a partial set is allowed.</p>
-        <p className="storage-note">Saved reports stay in this browser on this device. They are not yet synced to Supabase.</p>
+        <p className="storage-note">Reports are saved to Supabase and are available across signed-in devices.</p>
         <input type="file" accept=".xlsx" multiple disabled={busy} onChange={(event) => { void addFiles(event.target.files); event.currentTarget.value = '' }} />
       </div>
       {message && <div className="notice upload-message">{message}</div>}
       {busy && <div className="upload-card upload-loading"><FlyWithUsLoader fullscreen={false} size={220} label="Reading reports" /></div>}
       {pending.length > 0 && <>
-        <div className="page-heading review-heading"><div><h2>2. Review before saving</h2><p>{pending.filter((item) => item.report).length} valid report(s); save even if other reports are not available yet. {outletMissing && 'Choose an outlet for each report before saving.'}</p></div><button disabled={busy || outletMissing || !pending.some((item) => item.report)} onClick={saveSelected}>Save selected files</button></div>
+        <div className="page-heading review-heading"><div><h2>2. Review before saving</h2><p>{pending.filter((item) => item.report).length} valid report(s); save even if other reports are not available yet. {outletMissing && 'Choose an outlet for each report before saving.'}</p></div><button disabled={busy || disabled || outletMissing || !pending.some((item) => item.report)} onClick={() => { void saveSelected() }}>Save selected files</button></div>
         {pending.map((item) => item.report
           ? <ReportPreview
               key={item.key}
@@ -463,7 +534,7 @@ function Uploads({ imports, onSave, onRemoveSaved }: {
                 <span className="warning-text" key={warning}>{warning}</span>,
               )}
             </div>
-            <button className="remove-button" onClick={() => removeSaved(item.hash, item.fileName)}>Remove saved file</button>
+            <button className="remove-button" disabled={busy || disabled} onClick={() => { void removeSaved(item.hash, item.fileName) }}>Remove saved file</button>
           </div>,
         )}
       </div>
@@ -535,8 +606,6 @@ function Matching() {
   )
 }
 
-type ManualFoodCost = FoodCostChange & { id: string }
-
 type FoodCostDisplayRow = FoodCostChange & {
   key: string
   source: string
@@ -545,46 +614,25 @@ type FoodCostDisplayRow = FoodCostChange & {
   manualId?: string
 }
 
-const manualFoodCostKey = 'flywithus.food-cost-manual.v1'
-
-function isManualFoodCost(value: unknown): value is ManualFoodCost {
-  if (!value || typeof value !== 'object') return false
-  const row = value as Record<string, unknown>
-  return typeof row.id === 'string' &&
-    typeof row.outlet === 'string' &&
-    typeof row.item === 'string' &&
-    typeof row.variant === 'string' &&
-    typeof row.cost === 'number' &&
-    typeof row.effective === 'string'
-}
-
-function restoreManualFoodCosts(): { rows: ManualFoodCost[]; error: string } {
-  try {
-    const saved = localStorage.getItem(manualFoodCostKey)
-    if (!saved) return { rows: [], error: '' }
-    const parsed: unknown = JSON.parse(saved)
-    if (!Array.isArray(parsed) || !parsed.every(isManualFoodCost)) {
-      throw new Error('Saved manual food-cost data has an unexpected format.')
-    }
-    return { rows: parsed, error: '' }
-  } catch (error) {
-    console.error('Could not restore manual food costs:', error)
-    return { rows: [], error: 'Manual food-cost entries could not be loaded from this browser.' }
-  }
-}
-
 function FoodCost({
   imports,
+  manualRows,
+  onAddManualRow,
+  onUpdateManualRow,
+  onRemoveManualRow,
   onUpdateImportedRow,
   onRemoveImportedRow,
 }: {
   imports: ParsedReport[]
-  onUpdateImportedRow: (hash: string, rowIndex: number, update: FoodCostChange) => string
-  onRemoveImportedRow: (hash: string, rowIndex: number) => string
+  manualRows: ManualFoodCost[]
+  onAddManualRow: (row: ManualFoodCost) => Promise<string>
+  onUpdateManualRow: (row: ManualFoodCost) => Promise<string>
+  onRemoveManualRow: (id: string) => Promise<string>
+  onUpdateImportedRow: (hash: string, rowIndex: number, update: FoodCostChange) => Promise<string>
+  onRemoveImportedRow: (hash: string, rowIndex: number) => Promise<string>
 }) {
-  const [initialManualRows] = useState(restoreManualFoodCosts)
-  const [manualRows, setManualRows] = useState(initialManualRows.rows)
-  const [error, setError] = useState(initialManualRows.error)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
   const [item, setItem] = useState('')
   const [variant, setVariant] = useState('')
   const [outlet, setOutlet] = useState('')
@@ -616,35 +664,30 @@ function FoodCost({
   ]
   const outletChoices = [...new Set([...outlets, ...importedOutlets(imports)])]
 
-  function persistManualRows(next: ManualFoodCost[]): boolean {
-    try {
-      localStorage.setItem(manualFoodCostKey, JSON.stringify(next))
-      setManualRows(next)
-      setError('')
-      return true
-    } catch (cause) {
-      console.error('Could not save manual food costs:', cause)
-      setError('Could not save this food-cost change in browser storage.')
-      return false
-    }
-  }
-
-  function add(event: FormEvent) {
+  async function add(event: FormEvent) {
     event.preventDefault()
     const costRupees = Number(cost)
-    if (!item.trim() || !outlet || !cost || !Number.isFinite(costRupees) || costRupees < 0) {
-      setError('Choose an outlet and enter an item with a valid non-negative cost.')
+    if (!item.trim() || !outlet || !cost || !effective ||
+      !Number.isFinite(costRupees) || costRupees < 0) {
+      setError('Choose an outlet and effective date, and enter an item with a valid non-negative cost.')
       return
     }
-    const next = [...manualRows, {
+    const row: ManualFoodCost = {
       id: crypto.randomUUID(),
       outlet,
       item: item.trim(),
       variant: variant.trim(),
       cost: rupeesToPaise(costRupees),
       effective,
-    }]
-    if (!persistManualRows(next)) return
+    }
+    setBusy(true)
+    const saveError = await onAddManualRow(row)
+    setBusy(false)
+    if (saveError) {
+      setError(saveError)
+      return
+    }
+    setError('')
     setItem('')
     setVariant('')
     setOutlet('')
@@ -662,12 +705,12 @@ function FoodCost({
     setError('')
   }
 
-  function saveEdit(event: FormEvent) {
+  async function saveEdit(event: FormEvent) {
     event.preventDefault()
     const costRupees = Number(editCost)
-    if (!editingKey || !editItem.trim() || !editOutlet || !editCost ||
+    if (!editingKey || !editItem.trim() || !editOutlet || !editCost || !editEffective ||
       !Number.isFinite(costRupees) || costRupees < 0) {
-      setError('Choose an outlet and enter an item with a valid non-negative cost.')
+      setError('Choose an outlet and effective date, and enter an item with a valid non-negative cost.')
       return
     }
     const update = {
@@ -682,29 +725,30 @@ function FoodCost({
       setEditingKey('')
       return
     }
-    if (row.sourceHash && row.sourceIndex !== undefined) {
-      const saveError = onUpdateImportedRow(row.sourceHash, row.sourceIndex, update)
-      if (saveError) {
-        setError(saveError)
-        return
-      }
-    } else if (row.manualId) {
-      const next = manualRows.map((manual) => manual.id === row.manualId ? { ...manual, ...update } : manual)
-      if (!persistManualRows(next)) return
+    setBusy(true)
+    const saveError = row.sourceHash && row.sourceIndex !== undefined
+      ? await onUpdateImportedRow(row.sourceHash, row.sourceIndex, update)
+      : row.manualId
+        ? await onUpdateManualRow({ ...row, ...update, id: row.manualId })
+        : 'Could not identify this food-cost entry.'
+    setBusy(false)
+    if (saveError) {
+      setError(saveError)
+      return
     }
     setEditingKey('')
     setError('')
   }
 
-  function removeRow(row: FoodCostDisplayRow) {
+  async function removeRow(row: FoodCostDisplayRow) {
     if (!window.confirm(`Remove food cost for "${row.item}"?`)) return
+    setBusy(true)
     const saveError = row.sourceHash && row.sourceIndex !== undefined
-      ? onRemoveImportedRow(row.sourceHash, row.sourceIndex)
+      ? await onRemoveImportedRow(row.sourceHash, row.sourceIndex)
       : row.manualId
-        ? persistManualRows(manualRows.filter((manual) => manual.id !== row.manualId))
-          ? ''
-          : 'Could not remove this food-cost entry from browser storage.'
+        ? await onRemoveManualRow(row.manualId)
         : 'Could not identify this food-cost entry.'
+    setBusy(false)
     if (saveError) setError(saveError)
     if (editingKey === row.key) setEditingKey('')
   }
@@ -713,30 +757,30 @@ function FoodCost({
     <section>
       <div className="page-heading"><div><h1>Food cost</h1><p>Imported and manually entered item costs; edit or remove rows below.</p></div></div>
       {error && <div className="error food-cost-error">{error}</div>}
-      <form className="inline-form" onSubmit={add}>
+      <form className="inline-form" onSubmit={(event) => { void add(event) }}>
         <select aria-label="Outlet for food cost" value={outlet} onChange={(event) => setOutlet(event.target.value)} required>
           <option value="">Select outlet</option>{outletChoices.map((name) => <option key={name}>{name}</option>)}
         </select>
         <input aria-label="Item name" placeholder="Item name" value={item} onChange={(event) => setItem(event.target.value)} required />
         <input aria-label="Variant" placeholder="Variant (optional)" value={variant} onChange={(event) => setVariant(event.target.value)} />
         <input aria-label="Cost in rupees" type="number" min="0" step="0.01" placeholder="Cost (Rs)" value={cost} onChange={(event) => setCost(event.target.value)} required />
-        <input aria-label="Effective date" type="date" value={effective} onChange={(event) => setEffective(event.target.value)} />
-        <button>Add cost</button>
+        <input aria-label="Effective date" type="date" value={effective} onChange={(event) => setEffective(event.target.value)} required />
+        <button disabled={busy}>Add cost</button>
       </form>
-      {editingKey && <form className="inline-form food-cost-edit" onSubmit={saveEdit}>
+      {editingKey && <form className="inline-form food-cost-edit" onSubmit={(event) => { void saveEdit(event) }}>
         <select aria-label="Edit outlet" value={editOutlet} onChange={(event) => setEditOutlet(event.target.value)} required>
           <option value="">Select outlet</option>{outletChoices.map((name) => <option key={name}>{name}</option>)}
         </select>
         <input aria-label="Edit item name" value={editItem} onChange={(event) => setEditItem(event.target.value)} required />
         <input aria-label="Edit variant" placeholder="Variant" value={editVariant} onChange={(event) => setEditVariant(event.target.value)} />
         <input aria-label="Edit cost in rupees" type="number" min="0" step="0.01" value={editCost} onChange={(event) => setEditCost(event.target.value)} required />
-        <input aria-label="Edit effective date" type="date" value={editEffective} onChange={(event) => setEditEffective(event.target.value)} />
-        <button>Save changes</button>
+        <input aria-label="Edit effective date" type="date" value={editEffective} onChange={(event) => setEditEffective(event.target.value)} required />
+        <button disabled={busy}>Save changes</button>
         <button type="button" className="remove-button" onClick={() => setEditingKey('')}>Cancel</button>
       </form>}
       <div className="table-card"><table><thead><tr><th>Outlet</th><th>Item</th><th>Variant</th><th>Cost</th><th>Effective date</th><th>Source</th><th>Actions</th></tr></thead><tbody>{rows.map((row) => <tr key={row.key}>
         <td>{row.outlet}</td><td>{row.item}</td><td>{row.variant || '—'}</td><td>{formatPaise(row.cost)}</td><td>{row.effective || '—'}</td><td>{row.source}</td>
-        <td><div className="row-actions"><button type="button" className="small" onClick={() => startEdit(row)}>Edit</button><button type="button" className="remove-button" onClick={() => removeRow(row)}>Remove</button></div></td>
+        <td><div className="row-actions"><button type="button" className="small" disabled={busy} onClick={() => startEdit(row)}>Edit</button><button type="button" className="remove-button" disabled={busy} onClick={() => { void removeRow(row) }}>Remove</button></div></td>
       </tr>)}</tbody></table>
         {rows.length === 0 && <p>No food-cost rows imported yet. Upload a labeled Food Cost workbook to preview and save its items.</p>}
       </div>
@@ -807,35 +851,35 @@ function latestRestaurantId(imports: ParsedReport[], outlet: string): string | n
   return imports.find((report) => report.outlet === outlet && report.restaurantId)?.restaurantId ?? null
 }
 
-function CashInward({ imports }: { imports: ParsedReport[] }) {
-  const [initialValues] = useState(restoreCashInward)
-  const [values, setValues] = useState(initialValues.values)
-  const [denominations, setDenominations] = useState(initialValues.denominations)
+function CashInward({ imports, cashState, onSave, disabled }: {
+  imports: ParsedReport[]
+  cashState: CashInwardState
+  onSave: (date: string, state: CashInwardState) => Promise<string>
+  disabled: boolean
+}) {
+  const { values, denominations } = cashState
   const [drafts, setDrafts] = useState<Record<string, string>>({})
-  const [date, setDate] = useState(() => selectedCashDate(imports))
-  const [error, setError] = useState(initialValues.error)
+  const [date, setDate] = useState(() => latestPaymentModeDate(imports) || latestImportedDate(imports))
+  const [error, setError] = useState('')
   const [message, setMessage] = useState('')
+  const [saving, setSaving] = useState(false)
   const availableOutlets = importedOutlets(imports)
 
   function changeDate(next: string) {
     setDate(next)
     setMessage('')
-    try {
-      localStorage.setItem(cashDateStorageKey, next)
-    } catch (cause) {
-      console.error('Could not save selected cash date:', cause)
-      setError('Could not save the selected date in browser storage.')
-    }
   }
 
-  function save(event: FormEvent) {
+  async function save(event: FormEvent) {
     event.preventDefault()
     if (!date) {
       setError('Choose a date before saving cash inward.')
       return
     }
-    const next = { ...values }
-    const nextDenominations = { ...denominations }
+    const next: CashInwardState = {
+      values: { ...values },
+      denominations: { ...denominations },
+    }
     for (const outlet of availableOutlets) {
       const key = cashInwardKey(date, outlet)
       const savedCounts = denominations[key]
@@ -861,25 +905,24 @@ function CashInward({ imports }: { imports: ParsedReport[] }) {
           setError(`The cash count for ${outlet} is invalid or too large.`)
           return
         }
-        next[key] = totalPaise
-        nextDenominations[key] = counts
+        next.values[key] = totalPaise
+        next.denominations[key] = counts
       } else if (values[key] === undefined) {
-        delete next[key]
+        delete next.values[key]
       }
     }
+    setSaving(true)
     try {
-      localStorage.setItem(cashInwardStorageKey, JSON.stringify({
-        values: next,
-        denominations: nextDenominations,
-      }))
-      setValues(next)
-      setDenominations(nextDenominations)
+      const saveError = await onSave(date, next)
+      if (saveError) {
+        setError(saveError)
+        return
+      }
       setDrafts({})
       setError('')
-      setMessage(`Cash inward saved for ${date}.`)
-    } catch (cause) {
-      console.error('Could not save cash inward:', cause)
-      setError('Could not save cash inward in browser storage.')
+      setMessage(`Cash inward saved to Supabase for ${date}.`)
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -895,7 +938,7 @@ function CashInward({ imports }: { imports: ParsedReport[] }) {
       {message && <div className="notice">{message}</div>}
       {availableOutlets.length === 0
         ? <div className="empty-state">Upload a report with an outlet name before entering cash inward.</div>
-        : <form onSubmit={save}>
+        : <form onSubmit={(event) => { void save(event) }}>
             {availableOutlets.map((outlet) => {
                 const key = cashInwardKey(date, outlet)
                 const savedCounts = denominations[key]
@@ -946,16 +989,15 @@ function CashInward({ imports }: { imports: ParsedReport[] }) {
                   </p>
                 </div>
               })}
-            <button type="submit">Save cash inward</button>
+            <button type="submit" disabled={saving || disabled}>Save cash inward</button>
           </form>}
     </section>
   )
 }
 
-function Tally({ imports }: { imports: ParsedReport[] }) {
-  const [date, setDate] = useState(() => selectedCashDate(imports))
+function Tally({ imports, cashState }: { imports: ParsedReport[]; cashState: CashInwardState }) {
+  const [date, setDate] = useState(() => latestPaymentModeDate(imports) || latestImportedDate(imports))
   const [downloadRange, setDownloadRange] = useState<'day' | 'period'>('day')
-  const [cashState] = useState(restoreCashInward)
   const [dateError, setDateError] = useState('')
   const availableOutlets = importedOutlets(imports)
   const modeRows = paymentModeRows(imports)
@@ -988,13 +1030,7 @@ function Tally({ imports }: { imports: ParsedReport[] }) {
 
   function changeDate(next: string) {
     setDate(next)
-    try {
-      localStorage.setItem(cashDateStorageKey, next)
-      setDateError('')
-    } catch (error) {
-      console.error('Could not save selected tally date:', error)
-      setDateError('Could not save the selected date in browser storage.')
-    }
+    setDateError('')
   }
 
   function tallyExportRows(dates: string[]) {
@@ -1069,7 +1105,6 @@ function Tally({ imports }: { imports: ParsedReport[] }) {
         <button type="button" className="remove-button" onClick={() => changeDate(latestDate)} disabled={!latestDate}>Reset this date to uploaded data</button>
       </div>
       {dateError && <div className="error">{dateError}</div>}
-      {cashState.error && <div className="error">{cashState.error}</div>}
       {outletsWithUnreportedExpenses.length > 0 &&
         <p className="data-note">
           * Cash-movement expenses are unavailable for {outletsWithUnreportedExpenses.join(', ')} on this date.
