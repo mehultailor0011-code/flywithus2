@@ -11,6 +11,7 @@ import type { ParsedReport, ReportType } from './lib/imports'
 import FlyWithUsLoader from './components/FlyWithUsLoader'
 
 type Screen = 'Dashboard' | 'Uploads' | 'Matching' | 'Food cost' | 'Expenses' | 'Cash tally' | 'Settings'
+type FoodCostChange = { outlet: string; item: string; variant: string; cost: number; effective: string }
 
 const outlets = ['Prahladnagar', 'Bodakdev']
 const screens: Screen[] = ['Dashboard', 'Uploads', 'Matching', 'Food cost', 'Expenses', 'Cash tally', 'Settings']
@@ -80,31 +81,54 @@ function App() {
     setAuthed(false)
   }
 
-  function saveImports(reports: ParsedReport[]) {
-    const hashes = new Set(savedImports.map((item) => item.hash))
-    const additions = reports.filter((report) => !hashes.has(report.hash))
-    if (!additions.length) return { saved: 0, error: 'These files were already saved.' }
-    const next = [...savedImports, ...additions]
-    try {
-      localStorage.setItem(savedImportsKey, JSON.stringify(next))
-      setSavedImports(next)
-      return { saved: additions.length, error: '' }
-    } catch (error) {
-      console.error('Could not save imports:', error)
-      return { saved: 0, error: 'Could not save in this browser. Check available storage and try again.' }
-    }
-  }
-
-  function removeSavedImport(hash: string) {
-    const next = savedImports.filter((report) => report.hash !== hash)
+  function persistImports(next: ParsedReport[]): string {
     try {
       localStorage.setItem(savedImportsKey, JSON.stringify(next))
       setSavedImports(next)
       return ''
     } catch (error) {
-      console.error('Could not remove saved import:', error)
-      return 'Could not remove this saved import from browser storage.'
+      console.error('Could not save imports:', error)
+      return 'Could not save in this browser. Check available storage and try again.'
     }
+  }
+
+  function saveImports(reports: ParsedReport[]) {
+    const hashes = new Set(savedImports.map((item) => item.hash))
+    const additions = reports.filter((report) => !hashes.has(report.hash))
+    if (!additions.length) return { saved: 0, error: 'These files were already saved.' }
+    const next = [...savedImports, ...additions]
+    const error = persistImports(next)
+    return error ? { saved: 0, error } : { saved: additions.length, error: '' }
+  }
+
+  function removeSavedImport(hash: string) {
+    const next = savedImports.filter((report) => report.hash !== hash)
+    const error = persistImports(next)
+    if (error) console.error('Could not remove saved import:', error)
+    return error ? 'Could not remove this saved import from browser storage.' : ''
+  }
+
+  function updateFoodCostRow(hash: string, rowIndex: number, update: FoodCostChange): string {
+    const next = savedImports.map((report) => report.hash !== hash ? report : {
+      ...report,
+      rows: report.rows.map((row, index) => index !== rowIndex ? row : {
+        ...row,
+        outlet: update.outlet,
+        reference: update.item,
+        details: update.variant,
+        amountPaise: update.cost,
+        date: update.effective || row.date,
+      }),
+    })
+    return persistImports(next)
+  }
+
+  function removeFoodCostRow(hash: string, rowIndex: number): string {
+    const next = savedImports.map((report) => report.hash !== hash ? report : {
+      ...report,
+      rows: report.rows.filter((_, index) => index !== rowIndex),
+    })
+    return persistImports(next)
   }
 
   if (!authed) return <Login email={email} password={password} setEmail={setEmail} setPassword={setPassword} error={authError} login={login} demo={!supabase} />
@@ -122,9 +146,13 @@ function App() {
         {screen === 'Dashboard' && <Dashboard imports={savedImports} />}
         {screen === 'Uploads' && <Uploads imports={savedImports} onSave={saveImports} onRemoveSaved={removeSavedImport} />}
         {screen === 'Matching' && <Matching />}
-        {screen === 'Food cost' && <FoodCost imports={savedImports} />}
+        {screen === 'Food cost' && <FoodCost
+          imports={savedImports}
+          onUpdateImportedRow={updateFoodCostRow}
+          onRemoveImportedRow={removeFoodCostRow}
+        />}
         {screen === 'Expenses' && <Expenses />}
-        {screen === 'Cash tally' && <CashTally />}
+        {screen === 'Cash tally' && <CashTally imports={savedImports} />}
         {screen === 'Settings' && <Settings />}
       </main>
     </div>
@@ -390,40 +418,208 @@ function Matching() {
   )
 }
 
-function FoodCost({ imports }: { imports: ParsedReport[] }) {
-  const [manualRows, setManualRows] = useState<{
-    outlet: string; item: string; variant: string; cost: number; effective: string; source: string
-  }[]>([])
-  const importedRows = imports
+type ManualFoodCost = FoodCostChange & { id: string }
+
+type FoodCostDisplayRow = FoodCostChange & {
+  key: string
+  source: string
+  sourceHash?: string
+  sourceIndex?: number
+  manualId?: string
+}
+
+const manualFoodCostKey = 'flywithus.food-cost-manual.v1'
+
+function isManualFoodCost(value: unknown): value is ManualFoodCost {
+  if (!value || typeof value !== 'object') return false
+  const row = value as Record<string, unknown>
+  return typeof row.id === 'string' &&
+    typeof row.outlet === 'string' &&
+    typeof row.item === 'string' &&
+    typeof row.variant === 'string' &&
+    typeof row.cost === 'number' &&
+    typeof row.effective === 'string'
+}
+
+function restoreManualFoodCosts(): { rows: ManualFoodCost[]; error: string } {
+  try {
+    const saved = localStorage.getItem(manualFoodCostKey)
+    if (!saved) return { rows: [], error: '' }
+    const parsed: unknown = JSON.parse(saved)
+    if (!Array.isArray(parsed) || !parsed.every(isManualFoodCost)) {
+      throw new Error('Saved manual food-cost data has an unexpected format.')
+    }
+    return { rows: parsed, error: '' }
+  } catch (error) {
+    console.error('Could not restore manual food costs:', error)
+    return { rows: [], error: 'Manual food-cost entries could not be loaded from this browser.' }
+  }
+}
+
+function FoodCost({
+  imports,
+  onUpdateImportedRow,
+  onRemoveImportedRow,
+}: {
+  imports: ParsedReport[]
+  onUpdateImportedRow: (hash: string, rowIndex: number, update: FoodCostChange) => string
+  onRemoveImportedRow: (hash: string, rowIndex: number) => string
+}) {
+  const [initialManualRows] = useState(restoreManualFoodCosts)
+  const [manualRows, setManualRows] = useState(initialManualRows.rows)
+  const [error, setError] = useState(initialManualRows.error)
+  const [item, setItem] = useState('')
+  const [variant, setVariant] = useState('')
+  const [outlet, setOutlet] = useState('')
+  const [cost, setCost] = useState('')
+  const [effective, setEffective] = useState('')
+  const [editingKey, setEditingKey] = useState('')
+  const [editItem, setEditItem] = useState('')
+  const [editVariant, setEditVariant] = useState('')
+  const [editOutlet, setEditOutlet] = useState('')
+  const [editCost, setEditCost] = useState('')
+  const [editEffective, setEditEffective] = useState('')
+
+  const importedRows: FoodCostDisplayRow[] = imports
     .filter((report) => report.reportType === 'food-cost-template')
-    .flatMap((report) => report.rows.flatMap((row) => row.amountPaise === null ? [] : [{
-      outlet: report.outlet,
+    .flatMap((report) => report.rows.flatMap((row, rowIndex) => row.amountPaise === null ? [] : [{
+      key: `${report.hash}:${rowIndex}`,
+      sourceHash: report.hash,
+      sourceIndex: rowIndex,
+      outlet: row.outlet || report.outlet,
       item: row.reference,
       variant: row.details,
       cost: row.amountPaise,
-      effective: row.date ?? '—',
+      effective: row.date ?? '',
       source: report.fileName,
     }]))
-  const rows = [...importedRows, ...manualRows]
-  const [item, setItem] = useState('')
-  const [cost, setCost] = useState('')
+  const rows: FoodCostDisplayRow[] = [
+    ...importedRows,
+    ...manualRows.map((row) => ({ ...row, key: row.id, manualId: row.id, source: 'Manual' })),
+  ]
+
+  function persistManualRows(next: ManualFoodCost[]): boolean {
+    try {
+      localStorage.setItem(manualFoodCostKey, JSON.stringify(next))
+      setManualRows(next)
+      setError('')
+      return true
+    } catch (cause) {
+      console.error('Could not save manual food costs:', cause)
+      setError('Could not save this food-cost change in browser storage.')
+      return false
+    }
+  }
+
   function add(event: FormEvent) {
     event.preventDefault()
-    if (!item || !cost) return
-    setManualRows((old) => [...old, {
-      outlet: 'Not assigned',
-      item,
-      variant: 'Regular',
-      cost: rupeesToPaise(Number(cost)),
-      effective: new Date().toISOString().slice(0, 10),
-      source: 'Manual',
-    }])
-    setItem(''); setCost('')
+    const costRupees = Number(cost)
+    if (!item.trim() || !outlet || !cost || !Number.isFinite(costRupees) || costRupees < 0) {
+      setError('Choose an outlet and enter an item with a valid non-negative cost.')
+      return
+    }
+    const next = [...manualRows, {
+      id: crypto.randomUUID(),
+      outlet,
+      item: item.trim(),
+      variant: variant.trim(),
+      cost: rupeesToPaise(costRupees),
+      effective,
+    }]
+    if (!persistManualRows(next)) return
+    setItem('')
+    setVariant('')
+    setOutlet('')
+    setCost('')
+    setEffective('')
   }
+
+  function startEdit(row: FoodCostDisplayRow) {
+    setEditingKey(row.key)
+    setEditItem(row.item)
+    setEditVariant(row.variant)
+    setEditOutlet(row.outlet)
+    setEditCost((row.cost / 100).toFixed(2))
+    setEditEffective(row.effective)
+    setError('')
+  }
+
+  function saveEdit(event: FormEvent) {
+    event.preventDefault()
+    const costRupees = Number(editCost)
+    if (!editingKey || !editItem.trim() || !editOutlet || !editCost ||
+      !Number.isFinite(costRupees) || costRupees < 0) {
+      setError('Choose an outlet and enter an item with a valid non-negative cost.')
+      return
+    }
+    const update = {
+      outlet: editOutlet,
+      item: editItem.trim(),
+      variant: editVariant.trim(),
+      cost: rupeesToPaise(costRupees),
+      effective: editEffective,
+    }
+    const row = rows.find((candidate) => candidate.key === editingKey)
+    if (!row) {
+      setEditingKey('')
+      return
+    }
+    if (row.sourceHash && row.sourceIndex !== undefined) {
+      const saveError = onUpdateImportedRow(row.sourceHash, row.sourceIndex, update)
+      if (saveError) {
+        setError(saveError)
+        return
+      }
+    } else if (row.manualId) {
+      const next = manualRows.map((manual) => manual.id === row.manualId ? { ...manual, ...update } : manual)
+      if (!persistManualRows(next)) return
+    }
+    setEditingKey('')
+    setError('')
+  }
+
+  function removeRow(row: FoodCostDisplayRow) {
+    if (!window.confirm(`Remove food cost for "${row.item}"?`)) return
+    const saveError = row.sourceHash && row.sourceIndex !== undefined
+      ? onRemoveImportedRow(row.sourceHash, row.sourceIndex)
+      : row.manualId
+        ? persistManualRows(manualRows.filter((manual) => manual.id !== row.manualId))
+          ? ''
+          : 'Could not remove this food-cost entry from browser storage.'
+        : 'Could not identify this food-cost entry.'
+    if (saveError) setError(saveError)
+    if (editingKey === row.key) setEditingKey('')
+  }
+
   return (
-    <section><div className="page-heading"><div><h1>Food cost</h1><p>Effective-dated product costs, including imported templates</p></div></div>
-      <form className="inline-form" onSubmit={add}><input placeholder="Item name" value={item} onChange={(event) => setItem(event.target.value)} /><input type="number" min="0" step="0.01" placeholder="Cost (Rs)" value={cost} onChange={(event) => setCost(event.target.value)} /><button>Add cost</button></form>
-      <div className="table-card"><table><thead><tr><th>Outlet</th><th>Item</th><th>Variant</th><th>Cost</th><th>Effective date</th><th>Source</th></tr></thead><tbody>{rows.map((row, index) => <tr key={`${row.outlet}-${row.item}-${index}`}><td>{row.outlet}</td><td>{row.item}</td><td>{row.variant || '—'}</td><td>{formatPaise(row.cost)}</td><td>{row.effective}</td><td>{row.source}</td></tr>)}</tbody></table>
+    <section>
+      <div className="page-heading"><div><h1>Food cost</h1><p>Imported and manually entered item costs; edit or remove rows below.</p></div></div>
+      {error && <div className="error food-cost-error">{error}</div>}
+      <form className="inline-form" onSubmit={add}>
+        <select aria-label="Outlet for food cost" value={outlet} onChange={(event) => setOutlet(event.target.value)} required>
+          <option value="">Select outlet</option>{outlets.map((name) => <option key={name}>{name}</option>)}
+        </select>
+        <input aria-label="Item name" placeholder="Item name" value={item} onChange={(event) => setItem(event.target.value)} required />
+        <input aria-label="Variant" placeholder="Variant (optional)" value={variant} onChange={(event) => setVariant(event.target.value)} />
+        <input aria-label="Cost in rupees" type="number" min="0" step="0.01" placeholder="Cost (Rs)" value={cost} onChange={(event) => setCost(event.target.value)} required />
+        <input aria-label="Effective date" type="date" value={effective} onChange={(event) => setEffective(event.target.value)} />
+        <button>Add cost</button>
+      </form>
+      {editingKey && <form className="inline-form food-cost-edit" onSubmit={saveEdit}>
+        <select aria-label="Edit outlet" value={editOutlet} onChange={(event) => setEditOutlet(event.target.value)} required>
+          <option value="">Select outlet</option>{outlets.map((name) => <option key={name}>{name}</option>)}
+        </select>
+        <input aria-label="Edit item name" value={editItem} onChange={(event) => setEditItem(event.target.value)} required />
+        <input aria-label="Edit variant" placeholder="Variant" value={editVariant} onChange={(event) => setEditVariant(event.target.value)} />
+        <input aria-label="Edit cost in rupees" type="number" min="0" step="0.01" value={editCost} onChange={(event) => setEditCost(event.target.value)} required />
+        <input aria-label="Edit effective date" type="date" value={editEffective} onChange={(event) => setEditEffective(event.target.value)} />
+        <button>Save changes</button>
+        <button type="button" className="remove-button" onClick={() => setEditingKey('')}>Cancel</button>
+      </form>}
+      <div className="table-card"><table><thead><tr><th>Outlet</th><th>Item</th><th>Variant</th><th>Cost</th><th>Effective date</th><th>Source</th><th>Actions</th></tr></thead><tbody>{rows.map((row) => <tr key={row.key}>
+        <td>{row.outlet}</td><td>{row.item}</td><td>{row.variant || '—'}</td><td>{formatPaise(row.cost)}</td><td>{row.effective || '—'}</td><td>{row.source}</td>
+        <td><div className="row-actions"><button type="button" className="small" onClick={() => startEdit(row)}>Edit</button><button type="button" className="remove-button" onClick={() => removeRow(row)}>Remove</button></div></td>
+      </tr>)}</tbody></table>
         {rows.length === 0 && <p>No food-cost rows imported yet. Upload a labeled Food Cost workbook to preview and save its items.</p>}
       </div>
     </section>
@@ -452,16 +648,19 @@ function Expenses() {
   )
 }
 
-function CashTally() {
+function CashTally({ imports }: { imports: ParsedReport[] }) {
   const denominations = [500, 200, 100, 50, 20, 10, 5, 2, 1]
   const [counts, setCounts] = useState<Record<number, number>>({})
   const total = denominations.reduce((sum, denomination) => sum + rupeesToPaise(denomination * (counts[denomination] ?? 0)), 0)
-  const orderloopCash = rupeesToPaise(1803)
-  const otherSource = rupeesToPaise(1798)
+  const registerReports = imports.filter((report) => report.reportType === 'orderloop-register')
+  const cashRows = registerReports.flatMap((report) => report.rows).filter((row) => /\bcash\b/i.test(row.details))
+  const orderloopCash = cashRows.reduce((sum, row) => sum + (row.amountPaise ?? 0), 0)
+  const hasCashCount = Object.values(counts).some((count) => count > 0)
+  const difference = hasCashCount && cashRows.length ? total - orderloopCash : null
   return (
     <section><div className="page-heading"><div><h1>Cash inward & tally</h1><p>Enter the number of notes or coins</p></div></div>
       <div className="tally-grid"><div className="table-card"><h2>Denominations</h2>{denominations.map((denomination) => <label className="denomination" key={denomination}><span>Rs {denomination}</span><input type="number" min="0" value={counts[denomination] ?? ''} onChange={(event) => setCounts((old) => ({ ...old, [denomination]: Number(event.target.value) }))} /></label>)}</div>
-      <div className="table-card tally"><h2>Tally</h2><div><span>Entered cash inward</span><strong>{formatPaise(total)}</strong></div><div><span>Orderloop cash sales</span><strong>{formatPaise(orderloopCash)}</strong></div><div><span>Second source value</span><strong>{formatPaise(otherSource)}</strong></div><div className={total === orderloopCash ? 'matched-row' : 'mismatch-row'}><span>Difference</span><strong>{formatPaise(total - orderloopCash)}</strong></div></div></div>
+      <div className="table-card tally"><h2>Tally</h2><div><span>Cash counted from denominations</span><strong>{formatPaise(total)}</strong></div><div><span>Orderloop cash payments (uploaded register)</span><strong>{cashRows.length ? formatPaise(orderloopCash) : registerReports.length ? 'No cash-payment rows found' : 'Not available — upload register'}</strong></div><div className={difference === null ? '' : difference === 0 ? 'matched-row' : 'mismatch-row'}><span>Difference</span><strong>{difference === null ? '—' : formatPaise(difference)}</strong></div><p className="data-note">Only entered denominations and cash payments from uploaded Orderloop registers are compared.</p></div></div>
     </section>
   )
 }
