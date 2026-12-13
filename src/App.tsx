@@ -8,6 +8,7 @@ import { matchPlatformOrder } from './lib/match'
 import { exportCsv } from './lib/exportCsv'
 import { channelFromRegister, parseReport, reportLabel } from './lib/imports'
 import type { ParsedReport, ReportType } from './lib/imports'
+import FlyWithUsLoader from './components/FlyWithUsLoader'
 
 type Screen = 'Dashboard' | 'Uploads' | 'Matching' | 'Food cost' | 'Expenses' | 'Cash tally' | 'Settings'
 
@@ -111,7 +112,7 @@ function App() {
   return (
     <div className="app">
       <aside>
-        <div className="brand">Flywithus</div>
+        <div className="brand"><img src="/brand/flywithus-wordmark.png" alt="Fly with Us Growth" /></div>
         <nav>{screens.map((item) => <button key={item} className={screen === item ? 'active' : ''} onClick={() => setScreen(item)}>{item}</button>)}</nav>
         <button className="logout" onClick={logout}>Sign out</button>
       </aside>
@@ -137,8 +138,8 @@ function Login({ email, password, setEmail, setPassword, error, login, demo }: {
   return (
     <div className="login-page">
       <form className="login-card" onSubmit={login}>
-        <h1>Flywithus</h1>
-        <p>Restaurant sales & profit</p>
+        <img className="login-logo" src="/brand/flywithus-wordmark.png" alt="Fly with Us Growth" />
+        <p>AI Restaurant Profit &amp; Loss Analyzer</p>
         {demo && <div className="notice">Demo mode: Supabase is not configured. Use any email and password.</div>}
         <label>Email<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required={!demo} /></label>
         <label>Password<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} required={!demo} /></label>
@@ -311,7 +312,7 @@ function Uploads({ imports, onSave, onRemoveSaved }: {
         <input type="file" accept=".xlsx" multiple disabled={busy} onChange={(event) => { void addFiles(event.target.files); event.currentTarget.value = '' }} />
       </div>
       {message && <div className="notice upload-message">{message}</div>}
-      {busy && <div className="upload-card">Reading workbooks and extracting rows…</div>}
+      {busy && <div className="upload-card upload-loading"><FlyWithUsLoader fullscreen={false} size={220} label="Reading reports" /></div>}
       {pending.length > 0 && <>
         <div className="page-heading review-heading"><div><h2>2. Review before saving</h2><p>{pending.filter((item) => item.report).length} valid report(s); save even if other reports are not available yet. {outletMissing && 'Choose an outlet for each report before saving.'}</p></div><button disabled={busy || outletMissing || !pending.some((item) => item.report)} onClick={saveSelected}>Save selected files</button></div>
         {pending.map((item) => item.report
