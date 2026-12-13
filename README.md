@@ -10,17 +10,18 @@ A React + Vite + TypeScript and Supabase MVP for outlet sales, platform settleme
    npm install
    ```
 3. Create a project at https://supabase.com.
-4. In the Supabase SQL editor or CLI, apply both migrations:
+4. In the Supabase SQL editor or CLI, apply all migrations:
    ```bash
    supabase db push
    ```
-   The migrations are [supabase/migrations/202612130001_initial_schema.sql](supabase/migrations/202612130001_initial_schema.sql) and [supabase/migrations/202612130002_persist_parsed_reports.sql](supabase/migrations/202612130002_persist_parsed_reports.sql).
+   The migrations are in `supabase/migrations/`; apply them in timestamp order.
 5. Copy `.env.example` to `.env` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` from Supabase Project Settings > API.
 6. Create a Supabase auth user and set a matching profile role with SQL:
    ```sql
    insert into profiles (id, full_name, role)
    values ('USER_UUID', 'Demo Admin', 'owner_admin');
    ```
+   Use the Auth user's UUID. `owner_admin` can access all active outlets; other roles need rows in `user_outlets` for their assigned outlets.
 7. Run:
    ```bash
    npm run dev

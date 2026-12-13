@@ -42,7 +42,11 @@ function validateReport(value: unknown): value is ParsedReport {
 async function outletLookup(): Promise<Map<string, OutletRow>> {
   const { data, error } = await client().from('outlets').select('id,name').eq('is_active', true)
   if (error) throw new Error(`Could not load outlets from Supabase: ${error.message}`)
-  return new Map((data as OutletRow[]).map((outlet) => [normalizeOutlet(outlet.name), outlet]))
+  const outlets = new Map((data as OutletRow[]).map((outlet) => [normalizeOutlet(outlet.name), outlet]))
+  if (!outlets.size) {
+    throw new Error('No active outlets are visible to this account. Add an owner_admin profile or assign this user to an outlet in user_outlets.')
+  }
+  return outlets
 }
 
 export async function loadCloudReports(): Promise<ParsedReport[]> {
