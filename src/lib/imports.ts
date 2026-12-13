@@ -41,8 +41,14 @@ type SheetTable = { sheet: ExcelJS.Worksheet; headerRow: number; headers: string
 
 function cellText(value: ExcelJS.CellValue | undefined): string {
   if (value === null || value === undefined) return ''
-  if (typeof value === 'object' && 'result' in value) return cellText(value.result)
   if (value instanceof Date) return value.toISOString()
+  if (typeof value === 'object') {
+    if ('result' in value) return cellText(value.result)
+    if ('richText' in value && Array.isArray(value.richText)) {
+      return value.richText.map((run) => run.text).join('').trim()
+    }
+    if ('text' in value && typeof value.text === 'string') return value.text.trim()
+  }
   return String(value).trim()
 }
 

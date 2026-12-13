@@ -46,7 +46,10 @@ describe('report imports', () => {
     const workbook = new ExcelJS.Workbook()
     workbook.addWorksheet('Summary').addRow(['Res Name', 'La Milano Prahladnagar'])
     const sheet = workbook.addWorksheet('Order Level')
-    sheet.addRow(['S.No.', 'Order ID', 'Order Date', 'Res. ID', 'Net order value'])
+    sheet.addRow(['S.No.', 'Order ID', 'Order Date', 'Res. ID', null])
+    sheet.getRow(1).getCell(5).value = {
+      richText: [{ text: 'Net order value' }, { text: '\n[(1) + (2) - (3)]' }],
+    }
     sheet.addRow([1, '12345', '2026-12-01', 19711677, 500])
 
     const bytes = await workbook.xlsx.writeBuffer()
