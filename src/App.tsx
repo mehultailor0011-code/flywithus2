@@ -2,15 +2,50 @@ import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import './App.css'
 import { supabase } from './lib/supabase'
-import { detectExcelTables, sha256 } from './lib/parsers'
+import { sha256 } from './lib/parsers'
 import { formatPaise, rupeesToPaise } from './lib/money'
 import { matchPlatformOrder } from './lib/match'
 import { exportCsv } from './lib/exportCsv'
+import { channelFromRegister, parseReport, reportLabel } from './lib/imports'
+import type { ParsedReport, ReportType } from './lib/imports'
 
 type Screen = 'Dashboard' | 'Uploads' | 'Matching' | 'Food cost' | 'Expenses' | 'Cash tally' | 'Settings'
 
 const outlets = ['Prahladnagar', 'Bodakdev']
 const screens: Screen[] = ['Dashboard', 'Uploads', 'Matching', 'Food cost', 'Expenses', 'Cash tally', 'Settings']
+const savedImportsKey = 'flywithus.saved-imports.v1'
+
+function reportHasMappedOutlet(report: ParsedReport): boolean {
+  return outlets.some((outlet) => report.outlet.toLowerCase().includes(outlet.toLowerCase()))
+}
+
+function isParsedReport(value: unknown): value is ParsedReport {
+  if (!value || typeof value !== 'object') return false
+  const report = value as Record<string, unknown>
+  return typeof report.hash === 'string' &&
+    typeof report.fileName === 'string' &&
+    typeof report.reportType === 'string' &&
+    Array.isArray(report.rows) &&
+    Array.isArray(report.columns)
+}
+
+function restoreSavedImports(): { imports: ParsedReport[]; error: string } {
+  try {
+    const saved = localStorage.getItem(savedImportsKey)
+    if (!saved) return { imports: [], error: '' }
+    const parsed: unknown = JSON.parse(saved)
+    if (!Array.isArray(parsed) || !parsed.every(isParsedReport)) {
+      throw new Error('Saved import data has an unexpected format.')
+    }
+    return { imports: parsed, error: '' }
+  } catch (error) {
+    console.error('Could not restore saved imports:', error)
+    return {
+      imports: [],
+      error: 'Saved imports could not be loaded from this browser. Check browser storage and reload.',
+    }
+  }
+}
 
 function App() {
   const [authed, setAuthed] = useState(false)
@@ -18,6 +53,9 @@ function App() {
   const [password, setPassword] = useState('')
   const [authError, setAuthError] = useState('')
   const [screen, setScreen] = useState<Screen>('Dashboard')
+  const [restoredImports] = useState(restoreSavedImports)
+  const [savedImports, setSavedImports] = useState(restoredImports.imports)
+  const storageError = restoredImports.error
 
   useEffect(() => {
     if (!supabase) return
@@ -41,6 +79,33 @@ function App() {
     setAuthed(false)
   }
 
+  function saveImports(reports: ParsedReport[]) {
+    const hashes = new Set(savedImports.map((item) => item.hash))
+    const additions = reports.filter((report) => !hashes.has(report.hash))
+    if (!additions.length) return { saved: 0, error: 'These files were already saved.' }
+    const next = [...savedImports, ...additions]
+    try {
+      localStorage.setItem(savedImportsKey, JSON.stringify(next))
+      setSavedImports(next)
+      return { saved: additions.length, error: '' }
+    } catch (error) {
+      console.error('Could not save imports:', error)
+      return { saved: 0, error: 'Could not save in this browser. Check available storage and try again.' }
+    }
+  }
+
+  function removeSavedImport(hash: string) {
+    const next = savedImports.filter((report) => report.hash !== hash)
+    try {
+      localStorage.setItem(savedImportsKey, JSON.stringify(next))
+      setSavedImports(next)
+      return ''
+    } catch (error) {
+      console.error('Could not remove saved import:', error)
+      return 'Could not remove this saved import from browser storage.'
+    }
+  }
+
   if (!authed) return <Login email={email} password={password} setEmail={setEmail} setPassword={setPassword} error={authError} login={login} demo={!supabase} />
 
   return (
@@ -52,8 +117,9 @@ function App() {
       </aside>
       <main>
         <Topbar />
-        {screen === 'Dashboard' && <Dashboard />}
-        {screen === 'Uploads' && <Uploads />}
+        {storageError && <div className="storage-warning">{storageError}</div>}
+        {screen === 'Dashboard' && <Dashboard imports={savedImports} />}
+        {screen === 'Uploads' && <Uploads imports={savedImports} onSave={saveImports} onRemoveSaved={removeSavedImport} />}
         {screen === 'Matching' && <Matching />}
         {screen === 'Food cost' && <FoodCost />}
         {screen === 'Expenses' && <Expenses />}
@@ -93,23 +159,89 @@ function Topbar() {
   )
 }
 
-function Dashboard() {
-  const rows = [
-    { date: '2026-12-13', outlet: 'Prahladnagar', direct: 128400, zomato: 74200, swiggy: 69500, cost: 118000, expenses: 39000, royalty: 10860, profit: 32540, status: 'Complete' },
-    { date: '2026-12-12', outlet: 'Prahladnagar', direct: 119300, zomato: 0, swiggy: 65400, cost: 110000, expenses: 39000, royalty: 7372, profit: 28328, status: 'Pending platform data' },
-  ]
+type DashboardDay = {
+  date: string
+  outlet: string
+  direct: number
+  zomato: number
+  swiggy: number
+  missing: string[]
+}
+
+function Dashboard({ imports }: { imports: ParsedReport[] }) {
+  const days = new Map<string, DashboardDay>()
+  const coverage = new Map<string, Set<ReportType>>()
+
+  function ensureDay(date: string, outlet: string) {
+    const key = `${date}|${outlet}`
+    if (!days.has(key)) days.set(key, { date, outlet, direct: 0, zomato: 0, swiggy: 0, missing: [] })
+    return days.get(key)!
+  }
+
+  for (const imported of imports) {
+    const outlet = imported.outlet || 'Unknown outlet'
+    if ((imported.reportType === 'zomato-settlement' || imported.reportType === 'swiggy-settlement')
+      && imported.periodStart && imported.periodEnd) {
+      const current = new Date(`${imported.periodStart}T12:00:00`)
+      const last = new Date(`${imported.periodEnd}T12:00:00`)
+      while (current <= last) {
+        const date = current.toISOString().slice(0, 10)
+        const key = `${date}|${outlet}`
+        ensureDay(date, outlet)
+        if (!coverage.has(key)) coverage.set(key, new Set())
+        coverage.get(key)!.add(imported.reportType)
+        current.setDate(current.getDate() + 1)
+      }
+    }
+
+    for (const row of imported.rows) {
+      if (!row.date) continue
+      const day = ensureDay(row.date, row.outlet || outlet)
+      if (imported.reportType === 'orderloop-register' && channelFromRegister(row.channel) === 'direct') {
+        day.direct += row.salesPaise ?? 0
+      } else if (imported.reportType === 'zomato-settlement' && row.status.toLowerCase().includes('delivered')) {
+        day.zomato += row.payoutPaise ?? 0
+      } else if (imported.reportType === 'swiggy-settlement' &&
+        row.channel.toLowerCase() === 'swiggy' && row.status.toLowerCase() === 'delivered') {
+        day.swiggy += row.payoutPaise ?? 0
+      }
+    }
+  }
+
+  const rows = [...days.values()].sort((a, b) => a.date.localeCompare(b.date) || a.outlet.localeCompare(b.outlet))
+  for (const row of rows) {
+    const present = coverage.get(`${row.date}|${row.outlet}`) ?? new Set<ReportType>()
+    if (!present.has('zomato-settlement')) row.missing.push('Zomato')
+    if (!present.has('swiggy-settlement')) row.missing.push('Swiggy')
+  }
+  const directTotal = rows.reduce((sum, row) => sum + row.direct, 0)
+  const zomatoTotal = rows.reduce((sum, row) => sum + row.zomato, 0)
+  const swiggyTotal = rows.reduce((sum, row) => sum + row.swiggy, 0)
+  const pendingCount = rows.filter((row) => row.missing.length > 0).length
+  const exportRows = rows.map((row) => ({
+    Date: row.date,
+    Outlet: row.outlet,
+    'Direct sales ex-GST': formatPaise(row.direct),
+    'Zomato net payout': formatPaise(row.zomato),
+    'Swiggy net payout': formatPaise(row.swiggy),
+    'Final profit': 'Not calculated',
+    Status: row.missing.length ? `Pending platform data: ${row.missing.join(', ')}` : 'Incomplete: food cost and expenses not imported',
+  }))
+
   return (
     <section>
-      <div className="page-heading"><div><h1>Dashboard</h1><p>Day-wise final profit</p></div><button onClick={() => exportCsv('pnl.csv', rows.map((row) => ({ ...row, profit: formatPaise(row.profit) })))}>Export CSV</button></div>
+      <div className="page-heading"><div><h1>Dashboard</h1><p>Day-wise totals from saved reports</p></div>{rows.length > 0 && <button onClick={() => exportCsv('pnl.csv', exportRows)}>Export CSV</button>}</div>
+      <p className="data-note">Final profit is withheld until food cost and expense data are available. Platform reports can be added later; saved dates will update automatically.</p>
       <div className="cards">
-        <Card title="Net sales" value={formatPaise(387300)} />
-        <Card title="Food cost" value={formatPaise(228000)} />
-        <Card title="Expenses" value={formatPaise(78000)} />
-        <Card title="Final profit" value={formatPaise(60868)} accent />
+        <Card title="Direct sales ex-GST" value={formatPaise(directTotal)} />
+        <Card title="Zomato net payout" value={formatPaise(zomatoTotal)} />
+        <Card title="Swiggy net payout" value={formatPaise(swiggyTotal)} />
+        <Card title="Pending platform days" value={String(pendingCount)} accent />
       </div>
-      <div className="table-card"><table><thead><tr><th>Date</th><th>Outlet</th><th>Direct</th><th>Zomato</th><th>Swiggy</th><th>Food cost</th><th>Expenses</th><th>Royalty</th><th>Profit</th><th>Status</th></tr></thead>
-        <tbody>{rows.map((row) => <tr key={row.date}><td>{row.date}</td><td>{row.outlet}</td><td>{formatPaise(row.direct)}</td><td>{formatPaise(row.zomato)}</td><td>{formatPaise(row.swiggy)}</td><td>{formatPaise(row.cost)}</td><td>{formatPaise(row.expenses)}</td><td>{formatPaise(row.royalty)}</td><td className="strong">{formatPaise(row.profit)}</td><td><span className={row.status === 'Complete' ? 'badge ok' : 'badge pending'}>{row.status}</span></td></tr>)}</tbody>
+      <div className="table-card"><table><thead><tr><th>Date</th><th>Outlet</th><th>Direct sales ex-GST</th><th>Zomato net payout</th><th>Swiggy net payout</th><th>Food cost</th><th>Expenses</th><th>Final profit</th><th>Status</th></tr></thead>
+        <tbody>{rows.map((row) => <tr key={`${row.date}-${row.outlet}`}><td>{row.date}</td><td>{row.outlet}</td><td>{formatPaise(row.direct)}</td><td>{formatPaise(row.zomato)}</td><td>{formatPaise(row.swiggy)}</td><td>—</td><td>—</td><td className="strong">—</td><td><span className="badge pending">{row.missing.length ? `Pending: ${row.missing.join(', ')}` : 'Incomplete: food cost / expenses'}</span></td></tr>)}</tbody>
       </table></div>
+      {rows.length === 0 && <div className="empty-state">No saved report data yet. Open Uploads, add one or more reports, review the extracted rows, then save. You do not need to upload every report at once.</div>}
     </section>
   )
 }
@@ -118,31 +250,120 @@ function Card({ title, value, accent = false }: { title: string; value: string; 
   return <div className={accent ? 'card accent' : 'card'}><span>{title}</span><strong>{value}</strong></div>
 }
 
-function Uploads() {
-  const [history, setHistory] = useState<{ name: string; hash: string; status: string }[]>([])
+function Uploads({ imports, onSave, onRemoveSaved }: {
+  imports: ParsedReport[]
+  onSave: (reports: ParsedReport[]) => { saved: number; error: string }
+  onRemoveSaved: (hash: string) => string
+}) {
+  const [pending, setPending] = useState<{ key: string; fileName: string; report?: ParsedReport; error?: string }[]>([])
   const [message, setMessage] = useState('')
-  async function upload(kind: string, file?: File) {
-    if (!file) return
-    setMessage(`Inspecting ${kind}: ${file.name}`)
-    const hash = await sha256(file)
-    const duplicate = history.some((item) => item.hash === hash)
-    if (duplicate) { setMessage('Duplicate ignored: this file hash was already imported.'); return }
-    setHistory((items) => [{ name: `${kind} - ${file.name}`, hash, status: 'Imported' }, ...items])
-    setMessage(`Imported ${kind}. Hash ${hash.slice(0, 12)}...`)
+  const [busy, setBusy] = useState(false)
+  const outletMissing = pending.some((item) => item.report && !reportHasMappedOutlet(item.report))
+
+  async function addFiles(files: FileList | null) {
+    if (!files?.length) return
+    setBusy(true)
+    setMessage('')
+    const next: typeof pending = []
+    const seen = new Set([
+      ...imports.map((item) => item.hash),
+      ...pending.map((item) => item.report?.hash).filter((hash): hash is string => Boolean(hash)),
+    ])
+    for (const file of Array.from(files)) {
+      try {
+        const hash = await sha256(file)
+        if (seen.has(hash)) {
+          next.push({ key: `${hash}-${Date.now()}`, fileName: file.name, error: 'This exact file is already selected or saved.' })
+          continue
+        }
+        seen.add(hash)
+        const parsed = await parseReport(file, hash)
+        next.push({ key: hash, fileName: file.name, report: parsed })
+      } catch (error) {
+        const errorMessage = error instanceof Error ? error.message : 'Could not read this workbook.'
+        next.push({ key: `${file.name}-${Date.now()}-${next.length}`, fileName: file.name, error: errorMessage })
+      }
+    }
+    setPending((current) => [...current, ...next])
+    setBusy(false)
   }
-  async function detect(file?: File) {
-    if (!file) return
-    const tables = await detectExcelTables(file)
-    setMessage(tables.length ? tables.map((table) => `${table.sheet}: ${table.headers.join(', ') || 'no headers detected'}`).join('\n') : 'No sheets found')
+
+  function saveSelected() {
+    const reports = pending.flatMap((item) => item.report ? [item.report] : [])
+    const result = onSave(reports)
+    setMessage(result.error || `Saved ${result.saved} report file${result.saved === 1 ? '' : 's'} in this browser. You can add missing platform reports later.`)
+    if (result.saved) setPending((current) => current.filter((item) => !item.report || !reports.includes(item.report)))
   }
-  const kinds = ['Orderloop daily', 'Zomato weekly', 'Swiggy weekly', 'Swiggy ads', 'Fixed food cost', 'Variable food cost']
+
+  function removeSaved(hash: string, fileName: string) {
+    if (!window.confirm(`Remove saved file "${fileName}" and exclude its data from the dashboard?`)) return
+    setMessage(onRemoveSaved(hash) || `Removed ${fileName}.`)
+  }
+
   return (
     <section>
-      <div className="page-heading"><div><h1>Uploads</h1><p>Import source reports and food cost files</p></div></div>
-      <div className="upload-grid">{kinds.map((kind) => <div className="upload-card" key={kind}><h3>{kind}</h3><p>XLSX or CSV</p><input type="file" accept=".xlsx,.xls,.csv" onChange={(event) => upload(kind, event.target.files?.[0])} /></div>)}</div>
-      <div className="upload-card detect"><h3>Inspect workbook columns</h3><input type="file" accept=".xlsx,.xls" onChange={(event) => detect(event.target.files?.[0])} /><pre>{message}</pre></div>
-      <div className="table-card"><h2>Import history</h2><table><thead><tr><th>File</th><th>Hash</th><th>Status</th></tr></thead><tbody>{history.map((item) => <tr key={item.hash}><td>{item.name}</td><td>{item.hash.slice(0, 12)}</td><td><span className="badge ok">{item.status}</span></td></tr>)}</tbody></table></div>
+      <div className="page-heading"><div><h1>Uploads</h1><p>Add any reports available now; missing platform reports can be added later.</p></div></div>
+      <div className="upload-instructions">
+        <strong>1. Select one or more Excel reports</strong>
+        <p>Supported reports: Orderloop register, item sales, by-channel, cash movements, Zomato settlement, and Swiggy/Toing settlement.</p>
+        <p>Selected files are only staged until you press Save. Remove a wrong file before saving. Saving a partial set is allowed.</p>
+        <p className="storage-note">Saved reports stay in this browser on this device. They are not yet synced to Supabase.</p>
+        <input type="file" accept=".xlsx" multiple disabled={busy} onChange={(event) => { void addFiles(event.target.files); event.currentTarget.value = '' }} />
+      </div>
+      {message && <div className="notice upload-message">{message}</div>}
+      {busy && <div className="upload-card">Reading workbooks and extracting rows…</div>}
+      {pending.length > 0 && <>
+        <div className="page-heading review-heading"><div><h2>2. Review before saving</h2><p>{pending.filter((item) => item.report).length} valid report(s); save even if other reports are not available yet. {outletMissing && 'Choose an outlet for each report before saving.'}</p></div><button disabled={busy || outletMissing || !pending.some((item) => item.report)} onClick={saveSelected}>Save selected files</button></div>
+        {pending.map((item) => item.report
+          ? <ReportPreview
+              key={item.key}
+              report={item.report}
+              onOutletChange={(outlet) => setPending((current) => current.map((row) => row.key === item.key && row.report
+                ? { ...row, report: { ...row.report, outlet, rows: row.report.rows.map((record) => ({ ...record, outlet })) } }
+                : row))}
+              onRemove={() => setPending((current) => current.filter((row) => row.key !== item.key))}
+            />
+          : <div className="upload-error" key={item.key}><div><strong>{item.fileName}</strong><p>{item.error}</p></div><button className="remove-button" onClick={() => setPending((current) => current.filter((row) => row.key !== item.key))}>Remove</button></div>)}
+      </>}
+      <div className="table-card"><h2>3. Saved reports ({imports.length})</h2>
+        {imports.length === 0 ? <p>No reports saved yet.</p> : imports.map((item) =>
+          <div className="saved-import" key={item.hash}>
+            <div><strong>{item.fileName}</strong><span>{reportLabel(item.reportType)} · {item.rows.length} extracted rows · {item.periodStart && item.periodEnd ? `${item.periodStart} to ${item.periodEnd}` : 'period not available'}</span></div>
+            <button className="remove-button" onClick={() => removeSaved(item.hash, item.fileName)}>Remove saved file</button>
+          </div>,
+        )}
+      </div>
     </section>
+  )
+}
+
+function ReportPreview({ report, onOutletChange, onRemove }: {
+  report: ParsedReport
+  onOutletChange: (outlet: string) => void
+  onRemove: () => void
+}) {
+  const shownRows = report.rows.slice(0, 8)
+  const asMoney = (value: number | null) => value === null ? '—' : formatPaise(value)
+  const selectedOutlet = outlets.find((outlet) => report.outlet.toLowerCase().includes(outlet.toLowerCase())) ?? ''
+  return (
+    <div className="table-card report-preview">
+      <div className="preview-heading">
+        <div><h3>{report.fileName}</h3><p>{reportLabel(report.reportType)} · outlet: {report.outlet} · {report.rows.length} rows</p></div>
+        <button className="remove-button" onClick={onRemove}>Remove file</button>
+      </div>
+      <label className="outlet-mapping">Save under outlet
+        <select value={selectedOutlet} onChange={(event) => onOutletChange(event.target.value)}>
+          <option value="">Select outlet…</option>
+          {outlets.map((outlet) => <option key={outlet} value={outlet}>{outlet}</option>)}
+        </select>
+      </label>
+      <p className="detected-columns"><strong>Detected columns:</strong> {report.columns.join(' · ')}</p>
+      {report.warnings.map((warning) => <p className="warning-text" key={warning}>{warning}</p>)}
+      <div className="table-scroll"><table><thead><tr><th>Date</th><th>Channel / type</th><th>Reference / item</th><th>Sales / net value</th><th>Payout</th><th>Amount / gross</th><th>Status / details</th></tr></thead>
+        <tbody>{shownRows.map((row, index) => <tr key={`${row.reference}-${index}`}><td>{row.date ?? '—'}</td><td>{row.channel || '—'}</td><td>{row.reference || '—'}</td><td>{asMoney(row.salesPaise)}</td><td>{asMoney(row.payoutPaise)}</td><td>{asMoney(row.amountPaise)}</td><td>{row.status || row.details || '—'}</td></tr>)}</tbody>
+      </table></div>
+      {report.rows.length > shownRows.length && <p className="preview-count">Showing first {shownRows.length} of {report.rows.length} extracted rows.</p>}
+    </div>
   )
 }
 

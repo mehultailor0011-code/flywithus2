@@ -123,9 +123,11 @@ create table food_cost_items (
   variant text,
   effective_date date not null,
   cost_paise bigint not null,
-  source text not null default 'fixed',
-  unique (outlet_id, item_name, coalesce(variant,''), effective_date)
+  source text not null default 'fixed'
 );
+
+create unique index food_cost_items_effective_unique
+  on food_cost_items (outlet_id, item_name, coalesce(variant, ''), effective_date);
 
 create table daily_expenses (
   id uuid primary key default gen_random_uuid(),
