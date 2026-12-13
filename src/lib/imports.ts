@@ -5,6 +5,7 @@ export type ReportType =
   | 'orderloop-items'
   | 'orderloop-channels'
   | 'cash-movements'
+  | 'food-cost-template'
   | 'zomato-settlement'
   | 'swiggy-settlement'
 
@@ -47,6 +48,12 @@ function normalized(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
 }
 
+function headerMatches(value: string, label: string): boolean {
+  const actual = normalized(value)
+  const expected = normalized(label)
+  return actual === expected || actual.startsWith(`${expected} `)
+}
+
 function findTable(
   workbook: ExcelJS.Workbook,
   sheetLabel: string,
@@ -55,13 +62,12 @@ function findTable(
   const wantedSheet = normalized(sheetLabel)
   for (const sheet of workbook.worksheets) {
     if (!normalized(sheet.name).includes(wantedSheet)) continue
-    for (let rowNumber = 1; rowNumber <= Math.min(sheet.rowCount, 30); rowNumber += 1) {
+    for (let rowNumber = 1; rowNumber <= Math.min(sheet.rowCount, 100); rowNumber += 1) {
       const row = sheet.getRow(rowNumber)
       const headers = Array.from({ length: row.cellCount }, (_, index) =>
         cellText(row.getCell(index + 1).value),
       )
-      const labels = headers.map(normalized)
-      if (requiredHeaders.every((header) => labels.some((label) => label === normalized(header)))) {
+      if (requiredHeaders.every((header) => headers.some((label) => headerMatches(label, header)))) {
         return { sheet, headerRow: rowNumber, headers }
       }
     }
@@ -70,8 +76,7 @@ function findTable(
 }
 
 function column(headers: string[], label: string): number {
-  const target = normalized(label)
-  const index = headers.findIndex((header) => normalized(header) === target)
+  const index = headers.findIndex((header) => headerMatches(header, label))
   return index < 0 ? -1 : index + 1
 }
 
@@ -96,7 +101,7 @@ export function parseMoneyToPaise(input: string): number | null {
 }
 
 function yearInFilename(fileName: string): number | null {
-  return Number(fileName.match(/\b(20\d{2})\b/)?.[1]) || null
+  return Number(fileName.match(/(20\d{2})/)?.[1]) || null
 }
 
 function monthNumber(value: string): number | null {
@@ -108,14 +113,35 @@ function monthNumber(value: string): number | null {
 function parseDate(value: string, fileName: string): string | null {
   if (!value) return null
   const iso = value.match(/(20\d{2})-(\d{1,2})-(\d{1,2})/)
-  if (iso) return `${iso[1]}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`
+  if (iso) return validDate(Number(iso[1]), Number(iso[2]), Number(iso[3]))
+
+  const slashDate = value.match(/\b(\d{1,2})[/-](\d{1,2})[/-](20\d{2})\b/)
+  if (slashDate) return validDate(Number(slashDate[3]), Number(slashDate[2]), Number(slashDate[1]))
+
+  const excelSerial = Number(value)
+  if (/^\d{5}(?:\.\d+)?$/.test(value) && Number.isFinite(excelSerial)) {
+    const date = new Date(Date.UTC(1899, 11, 30) + Math.floor(excelSerial) * 86_400_000)
+    return date.toISOString().slice(0, 10)
+  }
 
   const short = value.match(/(\d{1,2})\s+([A-Za-z]{3,})/)
-  if (!short) return null
-  const month = monthNumber(short[2])
-  const year = yearInFilename(fileName)
-  if (!month || !year) return null
-  return `${year}-${String(month).padStart(2, '0')}-${short[1].padStart(2, '0')}`
+  if (short) {
+    const month = monthNumber(short[2])
+    const year = yearInFilename(fileName)
+    if (month && year) return validDate(year, month, Number(short[1]))
+  }
+  const monthFirst = value.match(/([A-Za-z]{3,})\s+(\d{1,2})[,\s]+(20\d{2})/)
+  if (monthFirst) {
+    const month = monthNumber(monthFirst[1])
+    if (month) return validDate(Number(monthFirst[3]), month, Number(monthFirst[2]))
+  }
+  return null
+}
+
+function validDate(year: number, month: number, day: number): string | null {
+  const date = new Date(Date.UTC(year, month - 1, day))
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
 }
 
 function dateSpan(rows: ImportedRow[]): [string | null, string | null] {
@@ -189,16 +215,28 @@ function report(
   outlet: string,
   warnings: string[] = [],
 ): ParsedReport {
-  const [periodStart, periodEnd] = dateSpan(rows)
+  const [rowStart, rowEnd] = dateSpan(rows)
+  const filenameDates = [...file.name.matchAll(/(20\d{2})-(\d{1,2})-(\d{1,2})/g)]
+    .map((match) => validDate(Number(match[1]), Number(match[2]), Number(match[3])))
+    .filter((date): date is string => Boolean(date))
+    .sort()
+  const periodStart = rowStart ?? filenameDates[0] ?? null
+  const periodEnd = rowEnd ?? filenameDates.at(-1) ?? periodStart
+  const outletName = outlet || rows.find((row) => row.outlet)?.outlet || ''
+  const canonicalOutlet = canonicalOutletName(outletName, file.name)
+  const mappedRows = rows.map((row) => ({
+    ...row,
+    outlet: canonicalOutlet === 'Unknown outlet' ? row.outlet : canonicalOutlet,
+  }))
   return {
     hash,
     fileName: file.name,
     reportType,
-    outlet: outlet || rows.find((row) => row.outlet)?.outlet || 'Unknown outlet',
+    outlet: canonicalOutlet,
     periodStart,
     periodEnd,
     columns: table.headers.filter(Boolean),
-    rows,
+    rows: mappedRows,
     warnings,
   }
 }
@@ -263,6 +301,29 @@ export async function parseReport(file: File, hash: string): Promise<ParsedRepor
     return report(file, hash, 'cash-movements', cashTable, rows, '', warnings)
   }
 
+  const foodCostTable = findFoodCostTable(workbook)
+  if (foodCostTable) {
+    const itemHeader = foodCostTable.headers.find((header) => {
+      const label = normalized(header)
+      return ['item', 'menu item', 'product', 'dish'].some((candidate) =>
+        label === candidate || label.startsWith(`${candidate} `) || label.endsWith(` ${candidate}`),
+      )
+    })!
+    const costHeader = foodCostTable.headers.find((header) => isFoodCostHeader(header))!
+    const rows = nonEmptyDataRows(foodCostTable)
+      .filter((row) => valueAt(row, foodCostTable.headers, itemHeader) &&
+        parseMoneyToPaise(valueAt(row, foodCostTable.headers, costHeader)) !== null)
+      .map((row) => makeRow(file.name, row, foodCostTable.headers, {
+        date: findHeader(foodCostTable.headers, ['Effective Date', 'Effective From', 'Valid From', 'Start Date']),
+        reference: itemHeader,
+        details: findHeader(foodCostTable.headers, ['Variant', 'Size']),
+        amount: costHeader,
+      }))
+    if (!rows.length) warnings.push('The Food Cost sheet has item and cost columns, but no rows with both values.')
+    warnings.push('Food-cost template amounts are interpreted as rupees and shown in paise.')
+    return report(file, hash, 'food-cost-template', foodCostTable, rows, overviewOutlet)
+  }
+
   const zomatoTable = findTable(workbook, 'Order Level', ['Order ID', 'Order Date', 'Order status'])
   if (zomatoTable) {
     const rows = nonEmptyDataRows(zomatoTable)
@@ -295,16 +356,96 @@ export async function parseReport(file: File, hash: string): Promise<ParsedRepor
   throw new Error(`Could not recognize this workbook. Sheets found: ${workbook.worksheets.map((sheet) => sheet.name).join(', ') || 'none'}`)
 }
 
+function canonicalOutletName(outlet: string, fileName: string): string {
+  const searchable = normalized(`${outlet} ${fileName}`)
+  if (searchable.includes('prahladnagar')) return 'Prahladnagar'
+  if (searchable.includes('bodakdev')) return 'Bodakdev'
+  return outlet || 'Unknown outlet'
+}
+
+function storedField(fields: string[], label: string): string {
+  const field = fields.find((value) => {
+    const separator = value.indexOf(':')
+    return separator >= 0 && headerMatches(value.slice(0, separator), label)
+  })
+  if (!field) return ''
+  return field.slice(field.indexOf(':') + 1).trim()
+}
+
+export function normalizeSavedReports(reports: ParsedReport[]): ParsedReport[] {
+  return reports.map((saved) => {
+    const outlet = canonicalOutletName(saved.outlet, saved.fileName)
+    const dateLabels = saved.reportType === 'cash-movements'
+      ? ['Day']
+      : saved.reportType === 'orderloop-register'
+        ? ['Time', 'Date']
+        : saved.reportType === 'zomato-settlement' || saved.reportType === 'swiggy-settlement'
+          ? ['Order Date']
+          : ['Effective Date', 'Effective From', 'Valid From', 'Start Date']
+    const rows = saved.rows.map((row) => {
+      const rawDate = dateLabels.map((label) => storedField(row.fields, label)).find(Boolean) ?? ''
+      return {
+        ...row,
+        date: row.date ?? parseDate(rawDate, saved.fileName),
+        outlet: outlet === 'Unknown outlet' ? row.outlet : outlet,
+      }
+    })
+    const [rowStart, rowEnd] = dateSpan(rows)
+    const filenameDates = [...saved.fileName.matchAll(/(20\d{2})-(\d{1,2})-(\d{1,2})/g)]
+      .map((match) => validDate(Number(match[1]), Number(match[2]), Number(match[3])))
+      .filter((date): date is string => Boolean(date))
+      .sort()
+    return {
+      ...saved,
+      outlet,
+      rows,
+      periodStart: saved.periodStart ?? rowStart ?? filenameDates[0] ?? null,
+      periodEnd: saved.periodEnd ?? rowEnd ?? filenameDates.at(-1) ?? saved.periodStart ?? null,
+    }
+  })
+}
+
 export function reportLabel(type: ReportType): string {
   const labels: Record<ReportType, string> = {
     'orderloop-register': 'Orderloop bill register',
     'orderloop-items': 'Orderloop item sales',
     'orderloop-channels': 'Orderloop by-channel item summary',
     'cash-movements': 'Orderloop cash movements',
+    'food-cost-template': 'Food cost template',
     'zomato-settlement': 'Zomato settlement',
     'swiggy-settlement': 'Swiggy / Toing settlement',
   }
   return labels[type]
+}
+
+function findFoodCostTable(workbook: ExcelJS.Workbook): SheetTable | null {
+  for (const sheet of workbook.worksheets) {
+    if (!normalized(sheet.name).includes('food cost')) continue
+    for (let rowNumber = 1; rowNumber <= Math.min(sheet.rowCount, 100); rowNumber += 1) {
+      const row = sheet.getRow(rowNumber)
+      const headers = Array.from({ length: row.cellCount }, (_, index) =>
+        cellText(row.getCell(index + 1).value),
+      )
+      const hasItem = headers.some((header) => {
+        const label = normalized(header)
+        return ['item', 'menu item', 'product', 'dish'].some((candidate) =>
+          label === candidate || label.startsWith(`${candidate} `) || label.endsWith(` ${candidate}`),
+        )
+      })
+      if (hasItem && headers.some(isFoodCostHeader)) return { sheet, headerRow: rowNumber, headers }
+    }
+  }
+  return null
+}
+
+function isFoodCostHeader(header: string): boolean {
+  const label = normalized(header)
+  if (!label.includes('cost') || /(source|type|percent|percentage|margin)/.test(label)) return false
+  return true
+}
+
+function findHeader(headers: string[], candidates: string[]): string {
+  return headers.find((header) => candidates.some((candidate) => headerMatches(header, candidate))) ?? ''
 }
 
 export function channelFromRegister(value: string): 'direct' | 'zomato' | 'swiggy' | 'other' {

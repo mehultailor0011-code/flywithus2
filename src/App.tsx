@@ -6,7 +6,7 @@ import { sha256 } from './lib/parsers'
 import { formatPaise, rupeesToPaise } from './lib/money'
 import { matchPlatformOrder } from './lib/match'
 import { exportCsv } from './lib/exportCsv'
-import { channelFromRegister, parseReport, reportLabel } from './lib/imports'
+import { channelFromRegister, normalizeSavedReports, parseReport, reportLabel } from './lib/imports'
 import type { ParsedReport, ReportType } from './lib/imports'
 import FlyWithUsLoader from './components/FlyWithUsLoader'
 
@@ -38,7 +38,7 @@ function restoreSavedImports(): { imports: ParsedReport[]; error: string } {
     if (!Array.isArray(parsed) || !parsed.every(isParsedReport)) {
       throw new Error('Saved import data has an unexpected format.')
     }
-    return { imports: parsed, error: '' }
+    return { imports: normalizeSavedReports(parsed), error: '' }
   } catch (error) {
     console.error('Could not restore saved imports:', error)
     return {
@@ -112,7 +112,7 @@ function App() {
   return (
     <div className="app">
       <aside>
-        <div className="brand"><img src="/brand/flywithus-wordmark.png" alt="Fly with Us Growth" /></div>
+        <div className="brand"><img src="/brand/flywithus-growth-mark.png" alt="Fly with Us Growth" /></div>
         <nav>{screens.map((item) => <button key={item} className={screen === item ? 'active' : ''} onClick={() => setScreen(item)}>{item}</button>)}</nav>
         <button className="logout" onClick={logout}>Sign out</button>
       </aside>
@@ -122,7 +122,7 @@ function App() {
         {screen === 'Dashboard' && <Dashboard imports={savedImports} />}
         {screen === 'Uploads' && <Uploads imports={savedImports} onSave={saveImports} onRemoveSaved={removeSavedImport} />}
         {screen === 'Matching' && <Matching />}
-        {screen === 'Food cost' && <FoodCost />}
+        {screen === 'Food cost' && <FoodCost imports={savedImports} />}
         {screen === 'Expenses' && <Expenses />}
         {screen === 'Cash tally' && <CashTally />}
         {screen === 'Settings' && <Settings />}
@@ -306,7 +306,7 @@ function Uploads({ imports, onSave, onRemoveSaved }: {
       <div className="page-heading"><div><h1>Uploads</h1><p>Add any reports available now; missing platform reports can be added later.</p></div></div>
       <div className="upload-instructions">
         <strong>1. Select one or more Excel reports</strong>
-        <p>Supported reports: Orderloop register, item sales, by-channel, cash movements, Zomato settlement, and Swiggy/Toing settlement.</p>
+        <p>Supported reports: Orderloop register, item sales, by-channel, cash movements, food cost template, Zomato settlement, and Swiggy/Toing settlement.</p>
         <p>Selected files are only staged until you press Save. Remove a wrong file before saving. Saving a partial set is allowed.</p>
         <p className="storage-note">Saved reports stay in this browser on this device. They are not yet synced to Supabase.</p>
         <input type="file" accept=".xlsx" multiple disabled={busy} onChange={(event) => { void addFiles(event.target.files); event.currentTarget.value = '' }} />
@@ -390,23 +390,42 @@ function Matching() {
   )
 }
 
-function FoodCost() {
-  const [rows, setRows] = useState([
-    { item: 'Cheese Pizza', variant: 'Regular', cost: 18000, effective: '2026-12-01', source: 'Fixed' },
-    { item: 'Paneer Pizza', variant: 'Regular', cost: 22000, effective: '2026-12-01', source: 'Variable' },
-  ])
+function FoodCost({ imports }: { imports: ParsedReport[] }) {
+  const [manualRows, setManualRows] = useState<{
+    outlet: string; item: string; variant: string; cost: number; effective: string; source: string
+  }[]>([])
+  const importedRows = imports
+    .filter((report) => report.reportType === 'food-cost-template')
+    .flatMap((report) => report.rows.flatMap((row) => row.amountPaise === null ? [] : [{
+      outlet: report.outlet,
+      item: row.reference,
+      variant: row.details,
+      cost: row.amountPaise,
+      effective: row.date ?? '—',
+      source: report.fileName,
+    }]))
+  const rows = [...importedRows, ...manualRows]
   const [item, setItem] = useState('')
   const [cost, setCost] = useState('')
   function add(event: FormEvent) {
     event.preventDefault()
     if (!item || !cost) return
-    setRows((old) => [...old, { item, variant: 'Regular', cost: rupeesToPaise(Number(cost)), effective: new Date().toISOString().slice(0, 10), source: 'Fixed' }])
+    setManualRows((old) => [...old, {
+      outlet: 'Not assigned',
+      item,
+      variant: 'Regular',
+      cost: rupeesToPaise(Number(cost)),
+      effective: new Date().toISOString().slice(0, 10),
+      source: 'Manual',
+    }])
     setItem(''); setCost('')
   }
   return (
-    <section><div className="page-heading"><div><h1>Food cost</h1><p>Effective-dated product costs</p></div></div>
+    <section><div className="page-heading"><div><h1>Food cost</h1><p>Effective-dated product costs, including imported templates</p></div></div>
       <form className="inline-form" onSubmit={add}><input placeholder="Item name" value={item} onChange={(event) => setItem(event.target.value)} /><input type="number" min="0" step="0.01" placeholder="Cost (Rs)" value={cost} onChange={(event) => setCost(event.target.value)} /><button>Add cost</button></form>
-      <div className="table-card"><table><thead><tr><th>Item</th><th>Variant</th><th>Cost</th><th>Effective date</th><th>Source</th></tr></thead><tbody>{rows.map((row, index) => <tr key={`${row.item}-${index}`}><td>{row.item}</td><td>{row.variant}</td><td>{formatPaise(row.cost)}</td><td>{row.effective}</td><td>{row.source}</td></tr>)}</tbody></table></div>
+      <div className="table-card"><table><thead><tr><th>Outlet</th><th>Item</th><th>Variant</th><th>Cost</th><th>Effective date</th><th>Source</th></tr></thead><tbody>{rows.map((row, index) => <tr key={`${row.outlet}-${row.item}-${index}`}><td>{row.outlet}</td><td>{row.item}</td><td>{row.variant || '—'}</td><td>{formatPaise(row.cost)}</td><td>{row.effective}</td><td>{row.source}</td></tr>)}</tbody></table>
+        {rows.length === 0 && <p>No food-cost rows imported yet. Upload a labeled Food Cost workbook to preview and save its items.</p>}
+      </div>
     </section>
   )
 }
