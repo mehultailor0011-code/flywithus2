@@ -37,6 +37,13 @@ export type ParsedReport = {
   warnings: string[]
 }
 
+export type OutletPlatformMapping = {
+  outlet: string
+  orderloopId: string | null
+  zomatoResId: string | null
+  swiggyRid: string | null
+}
+
 type SheetTable = { sheet: ExcelJS.Worksheet; headerRow: number; headers: string[] }
 
 function cellText(value: ExcelJS.CellValue | undefined): string {
@@ -565,9 +572,34 @@ export async function parseReport(file: File, hash: string): Promise<ParsedRepor
 
 function canonicalOutletName(outlet: string, fileName: string): string {
   const searchable = normalized(`${outlet} ${fileName}`)
-  if (searchable.replace(/\s+/g, '').includes('prahladnagar')) return 'Prahladnagar'
-  if (searchable.includes('bodakdev')) return 'Bodakdev'
+  const knownOutlets = [
+    'Prahladnagar', 'Surdhara', 'Vastrapur', 'Bodakdev', 'Shyamal',
+    'Maninagar', 'Ghodasar', 'Bapunagar', 'Nikol', 'Paldi',
+  ]
+  const matchedOutlet = knownOutlets.find((name) =>
+    searchable.replace(/\s+/g, '').includes(name.toLowerCase().replace(/\s+/g, '')),
+  )
+  if (matchedOutlet) return matchedOutlet
   return outlet || 'Unknown outlet'
+}
+
+export function mappedOutletForReport(
+  report: ParsedReport,
+  mappings: OutletPlatformMapping[],
+): string | null {
+  if (!report.restaurantId) return null
+  const restaurantId = report.restaurantId.trim().toLowerCase()
+  const mapping = mappings.find((item) => {
+    const mappedId = report.reportType === 'zomato-settlement'
+      ? item.zomatoResId
+      : report.reportType === 'swiggy-settlement'
+        ? item.swiggyRid
+        : ['orderloop-register', 'orderloop-items', 'orderloop-channels', 'cash-movements'].includes(report.reportType)
+          ? item.orderloopId
+          : null
+    return mappedId?.trim().toLowerCase() === restaurantId
+  })
+  return mapping?.outlet ?? null
 }
 
 function restaurantIdFromRows(rows: ImportedRow[]): string | null {

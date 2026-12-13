@@ -15,4 +15,4 @@
 - Platform orders are matched only on an exact shared order ID or a unique outlet/date/paid amount within Rs 1. Ambiguous candidates stay in review.
 - Platform charges that apply to a period require a visible allocation rule; the default is platform sales by day.
 - Missing effective-dated food costs make a day's P&L incomplete.
-- The migration seeds Prahladnagar and Bodakdev as test outlets.
+- The initial migration seeds Prahladnagar and Bodakdev as test outlets; migration 005 adds the supplied outlet and Orderloop/Zomato/Swiggy IDs.

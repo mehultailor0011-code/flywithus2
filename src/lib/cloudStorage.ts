@@ -1,6 +1,6 @@
 import { supabase } from './supabase'
 import { normalizeSavedReports } from './imports'
-import type { ParsedReport } from './imports'
+import type { OutletPlatformMapping, ParsedReport } from './imports'
 import { matchDecisionKey, type MatchReviewDecision } from './match'
 
 export type CashInwardState = {
@@ -48,6 +48,40 @@ async function outletLookup(): Promise<Map<string, OutletRow>> {
     throw new Error('No active outlets are visible to this account. Add an owner_admin profile or assign this user to an outlet in user_outlets.')
   }
   return outlets
+}
+
+export async function loadCloudOutletMappings(): Promise<OutletPlatformMapping[]> {
+  const { data: outletData, error: outletError } = await client()
+    .from('outlets')
+    .select('id,name')
+    .eq('is_active', true)
+  if (outletError) throw new Error(`Could not load outlets for restaurant-ID mapping: ${outletError.message}`)
+  const outlets = outletData as OutletRow[]
+  if (!outlets.length) return []
+
+  const { data: mappingData, error: mappingError } = await client()
+    .from('outlet_platform_ids')
+    .select('outlet_id,orderloop_id,zomato_res_id,swiggy_rid')
+    .in('outlet_id', outlets.map((outlet) => outlet.id))
+  if (mappingError) throw new Error(`Could not load restaurant-ID mappings from Supabase: ${mappingError.message}`)
+  const mappingsByOutlet = new Map((mappingData ?? []).map((rawRow) => {
+    const row = rawRow as {
+      outlet_id: string
+      orderloop_id: string | null
+      zomato_res_id: string | null
+      swiggy_rid: string | null
+    }
+    return [row.outlet_id, row] as const
+  }))
+  return outlets.map((outlet) => {
+    const mapping = mappingsByOutlet.get(outlet.id)
+    return {
+      outlet: outlet.name,
+      orderloopId: mapping?.orderloop_id ?? null,
+      zomatoResId: mapping?.zomato_res_id ?? null,
+      swiggyRid: mapping?.swiggy_rid ?? null,
+    }
+  })
 }
 
 export async function loadCloudReports(): Promise<ParsedReport[]> {

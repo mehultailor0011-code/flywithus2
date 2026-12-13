@@ -12,12 +12,13 @@ import {
 } from './lib/money'
 import { buildMatchReviewItems, matchDecisionKey, type MatchReviewDecision } from './lib/match'
 import { exportCsv } from './lib/exportCsv'
-import { channelFromRegister, parseMoneyToPaise, parseReport, reportLabel } from './lib/imports'
-import type { ParsedReport, ReportType } from './lib/imports'
+import { channelFromRegister, mappedOutletForReport, parseMoneyToPaise, parseReport, reportLabel } from './lib/imports'
+import type { OutletPlatformMapping, ParsedReport, ReportType } from './lib/imports'
 import FlyWithUsLoader from './components/FlyWithUsLoader'
 import {
   loadCloudCashInward,
   loadCloudManualFoodCosts,
+  loadCloudOutletMappings,
   loadCloudReports,
   migrateLegacyBrowserData,
   saveCloudCashInward,
@@ -34,7 +35,10 @@ import type { CashInwardState, ManualFoodCost } from './lib/cloudStorage'
 type Screen = 'Dashboard' | 'Uploads' | 'Matching' | 'Food cost' | 'Expenses' | 'Cash Inward' | 'Tally' | 'Settings'
 type FoodCostChange = { outlet: string; item: string; variant: string; cost: number; effective: string }
 
-const outlets = ['Prahladnagar', 'Bodakdev']
+const outlets = [
+  'Prahladnagar', 'Surdhara', 'Vastrapur', 'Bodakdev', 'Shyamal',
+  'Maninagar', 'Ghodasar', 'Bapunagar', 'Nikol', 'Paldi',
+]
 const screens: Screen[] = ['Dashboard', 'Uploads', 'Matching', 'Food cost', 'Expenses', 'Cash Inward', 'Tally', 'Settings']
 
 function reportHasMappedOutlet(report: ParsedReport): boolean {
@@ -76,6 +80,7 @@ function App() {
   const [authError, setAuthError] = useState('')
   const [screen, setScreen] = useState<Screen>('Dashboard')
   const [savedImports, setSavedImports] = useState<ParsedReport[]>([])
+  const [outletMappings, setOutletMappings] = useState<OutletPlatformMapping[]>([])
   const [matchDecisions, setMatchDecisions] = useState<Record<string, MatchReviewDecision>>({})
   const [cashState, setCashState] = useState<CashInwardState>({ values: {}, denominations: {} })
   const [manualFoodCosts, setManualFoodCosts] = useState<ManualFoodCost[]>([])
@@ -101,6 +106,7 @@ function App() {
       setDataNotice('')
       if (!session) {
         setSavedImports([])
+        setOutletMappings([])
         setMatchDecisions({})
         setCashState({ values: {}, denominations: {} })
         setManualFoodCosts([])
@@ -137,8 +143,23 @@ function App() {
         setManualFoodCosts(foodCosts)
         setDataNotice(migrationNotice)
         try {
-          setMatchDecisions(await loadCloudMatchDecisions())
+          const mappings = await loadCloudOutletMappings()
+          if (!active) return
+          setOutletMappings(mappings)
         } catch (error) {
+          if (!active) return
+          console.error('Could not load outlet restaurant-ID mappings from Supabase:', error)
+          const mappingNotice = error instanceof Error
+            ? `Restaurant-ID mapping is unavailable: ${error.message}`
+            : 'Restaurant-ID mapping is unavailable. Check Supabase permissions.'
+          setDataNotice([migrationNotice, mappingNotice].filter(Boolean).join(' '))
+        }
+        try {
+          const decisions = await loadCloudMatchDecisions()
+          if (!active) return
+          setMatchDecisions(decisions)
+        } catch (error) {
+          if (!active) return
           console.error('Could not load matching decisions from Supabase:', error)
           const decisionNotice = error instanceof Error
             ? `Matching Review decisions are unavailable: ${error.message}`
@@ -343,7 +364,7 @@ function App() {
         {dataError && <div className="storage-warning">{dataError}</div>}
         {dataNotice && <div className="notice storage-warning">{dataNotice}</div>}
         {screen === 'Dashboard' && <Dashboard imports={savedImports} />}
-        {screen === 'Uploads' && <Uploads imports={savedImports} onSave={saveImports} onRemoveSaved={removeSavedImport} disabled={dataLoading || Boolean(dataError)} />}
+        {screen === 'Uploads' && <Uploads imports={savedImports} outletMappings={outletMappings} onSave={saveImports} onRemoveSaved={removeSavedImport} disabled={dataLoading || Boolean(dataError)} />}
         {screen === 'Matching' && <Matching
           imports={savedImports}
           decisions={matchDecisions}
@@ -492,8 +513,9 @@ function Card({ title, value, accent = false }: { title: string; value: string; 
   return <div className={accent ? 'card accent' : 'card'}><span>{title}</span><strong>{value}</strong></div>
 }
 
-function Uploads({ imports, onSave, onRemoveSaved, disabled }: {
+function Uploads({ imports, outletMappings, onSave, onRemoveSaved, disabled }: {
   imports: ParsedReport[]
+  outletMappings: OutletPlatformMapping[]
   onSave: (reports: ParsedReport[]) => Promise<{ saved: number; error: string }>
   onRemoveSaved: (hash: string) => Promise<string>
   disabled: boolean
@@ -521,7 +543,15 @@ function Uploads({ imports, onSave, onRemoveSaved, disabled }: {
         }
         seen.add(hash)
         const parsed = await parseReport(file, hash)
-        next.push({ key: hash, fileName: file.name, report: parsed })
+        const mappedOutlet = mappedOutletForReport(parsed, outletMappings)
+        const report = mappedOutlet
+          ? {
+            ...parsed,
+            outlet: mappedOutlet,
+            rows: parsed.rows.map((row) => ({ ...row, outlet: mappedOutlet })),
+          }
+          : parsed
+        next.push({ key: hash, fileName: file.name, report })
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : 'Could not read this workbook.'
         next.push({ key: `${file.name}-${Date.now()}-${next.length}`, fileName: file.name, error: errorMessage })
@@ -563,7 +593,7 @@ function Uploads({ imports, onSave, onRemoveSaved, disabled }: {
         <p>Supported reports: Orderloop register, item sales, by-channel, payment mode summary, cash movements, food cost template, Zomato settlement, and Swiggy/Toing settlement.</p>
         <p>Selected files are only staged until you press Save. Remove a wrong file before saving. Saving a partial set is allowed.</p>
         <p className="storage-note">Reports are saved to Supabase and are available across signed-in devices.</p>
-        <input type="file" accept=".xlsx" multiple disabled={busy} onChange={(event) => { void addFiles(event.target.files); event.currentTarget.value = '' }} />
+        <input type="file" accept=".xlsx" multiple disabled={busy || disabled} onChange={(event) => { void addFiles(event.target.files); event.currentTarget.value = '' }} />
       </div>
       {message && <div className="notice upload-message">{message}</div>}
       {busy && <div className="upload-card upload-loading"><FlyWithUsLoader fullscreen={false} size={220} label="Reading reports" /></div>}

@@ -34,6 +34,8 @@ Uploaded parsed reports, cash inward totals/denominations, manually entered food
 
 Apply every migration in timestamp order, including `202612130004_match_review_decisions.sql`, before using Matching Review. Existing browser-only reports and cash/food-cost entries are copied to Supabase after sign-in when they validate and the user's role/outlet permissions allow it; the legacy browser entries are removed only after successful migration.
 
+Migration `202612130005_seed_restaurant_id_mappings.sql` adds the supplied outlet names and Orderloop, Zomato, and Swiggy IDs. Matching platform IDs in uploaded reports automatically assigns the corresponding configured outlet before saving.
+
 ## Commands
 
 - `npm run dev` - start development server

@@ -1,6 +1,6 @@
 import ExcelJS from 'exceljs'
 import { describe, expect, it } from 'vitest'
-import { normalizeSavedReports, parseMoneyToPaise, parseReport } from './imports'
+import { mappedOutletForReport, normalizeSavedReports, parseMoneyToPaise, parseReport } from './imports'
 
 describe('report imports', () => {
   it('converts report money strings to integer paise', () => {
@@ -40,6 +40,12 @@ describe('report imports', () => {
       salesPaise: 50000,
       payoutPaise: 40000,
     })
+    expect(mappedOutletForReport(report, [{
+      outlet: 'Prahladnagar',
+      orderloopId: '277',
+      zomatoResId: '19711677',
+      swiggyRid: '381585',
+    }])).toBe('Prahladnagar')
   })
 
   it('recognizes Zomato order sheets when optional columns differ or are absent', async () => {
@@ -109,6 +115,12 @@ describe('report imports', () => {
       amountPaise: 66025,
       payoutPaise: 45129,
     })
+    expect(mappedOutletForReport(report, [{
+      outlet: 'Prahladnagar',
+      orderloopId: '277',
+      zomatoResId: '19711677',
+      swiggyRid: '381585',
+    }])).toBe('Prahladnagar')
     expect(report.warnings).toContain('The report lists ₹0.00 for Growth Investment in Ads; no Ads adjustment is applied.')
   })
 
