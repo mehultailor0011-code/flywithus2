@@ -30,7 +30,9 @@ A React + Vite + TypeScript and Supabase MVP for outlet sales, platform settleme
 
 The app requires Supabase configuration and a valid Supabase Auth user. Without `.env`, sign-in and data changes are disabled; the app never falls back to browser-only persistence.
 
-Uploaded parsed reports, cash inward totals/denominations, and manually entered food costs are stored in Supabase. Existing browser-only reports and cash/food-cost entries are copied to Supabase after sign-in when they validate and the user's role/outlet permissions allow it; the legacy browser entries are removed only after successful migration.
+Uploaded parsed reports, cash inward totals/denominations, manually entered food costs, and Matching Review decisions are stored in Supabase. Matching Review reads saved Zomato/Swiggy settlement orders and Orderloop bill-register rows, scoped by outlet, channel, and date; it compares net order value with Orderloop taxable value and prevents an Orderloop bill from being auto-assigned more than once. Manual matches and explicit unmatched decisions persist in `match_review_decisions`.
+
+Apply every migration in timestamp order, including `202612130004_match_review_decisions.sql`, before using Matching Review. Existing browser-only reports and cash/food-cost entries are copied to Supabase after sign-in when they validate and the user's role/outlet permissions allow it; the legacy browser entries are removed only after successful migration.
 
 ## Commands
 

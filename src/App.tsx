@@ -10,7 +10,7 @@ import {
   formatPaise,
   rupeesToPaise,
 } from './lib/money'
-import { matchPlatformOrder } from './lib/match'
+import { buildMatchReviewItems, matchDecisionKey, type MatchReviewDecision } from './lib/match'
 import { exportCsv } from './lib/exportCsv'
 import { channelFromRegister, parseMoneyToPaise, parseReport, reportLabel } from './lib/imports'
 import type { ParsedReport, ReportType } from './lib/imports'
@@ -25,6 +25,9 @@ import {
   saveCloudReports,
   deleteCloudReport,
   deleteCloudManualFoodCost,
+  loadCloudMatchDecisions,
+  saveCloudMatchDecision,
+  deleteCloudMatchDecision,
 } from './lib/cloudStorage'
 import type { CashInwardState, ManualFoodCost } from './lib/cloudStorage'
 
@@ -72,6 +75,7 @@ function App() {
   const [authError, setAuthError] = useState('')
   const [screen, setScreen] = useState<Screen>('Dashboard')
   const [savedImports, setSavedImports] = useState<ParsedReport[]>([])
+  const [matchDecisions, setMatchDecisions] = useState<Record<string, MatchReviewDecision>>({})
   const [cashState, setCashState] = useState<CashInwardState>({ values: {}, denominations: {} })
   const [manualFoodCosts, setManualFoodCosts] = useState<ManualFoodCost[]>([])
   const [dataLoading, setDataLoading] = useState(false)
@@ -96,6 +100,7 @@ function App() {
       setDataNotice('')
       if (!session) {
         setSavedImports([])
+        setMatchDecisions({})
         setCashState({ values: {}, denominations: {} })
         setManualFoodCosts([])
       }
@@ -130,6 +135,15 @@ function App() {
         setCashState(cash)
         setManualFoodCosts(foodCosts)
         setDataNotice(migrationNotice)
+        try {
+          setMatchDecisions(await loadCloudMatchDecisions())
+        } catch (error) {
+          console.error('Could not load matching decisions from Supabase:', error)
+          const decisionNotice = error instanceof Error
+            ? `Matching Review decisions are unavailable: ${error.message}`
+            : 'Matching Review decisions are unavailable. Check the Supabase migration and access policies.'
+          setDataNotice([migrationNotice, decisionNotice].filter(Boolean).join(' '))
+        }
       } catch (error) {
         if (!active) return
         console.error('Could not synchronize app data with Supabase:', error)
@@ -208,6 +222,41 @@ function App() {
     } catch (error) {
       console.error('Could not remove report from Supabase:', error)
       return error instanceof Error ? error.message : 'Could not remove report from Supabase.'
+    }
+  }
+
+  async function saveMatchDecision(
+    outlet: string,
+    platformOrderKey: string,
+    orderloopOrderKey: string | null,
+  ): Promise<string> {
+    if (!userId) return 'Sign in to Supabase before saving matching decisions.'
+    try {
+      await saveCloudMatchDecision(outlet, platformOrderKey, orderloopOrderKey, userId)
+      const decision = { outlet, platformOrderKey, orderloopOrderKey }
+      setMatchDecisions((current) => ({
+        ...current,
+        [matchDecisionKey(outlet, platformOrderKey)]: decision,
+      }))
+      return ''
+    } catch (error) {
+      console.error('Could not save matching decision in Supabase:', error)
+      return error instanceof Error ? error.message : 'Could not save the matching decision to Supabase.'
+    }
+  }
+
+  async function clearMatchDecision(outlet: string, platformOrderKey: string): Promise<string> {
+    try {
+      await deleteCloudMatchDecision(outlet, platformOrderKey)
+      setMatchDecisions((current) => {
+        const next = { ...current }
+        delete next[matchDecisionKey(outlet, platformOrderKey)]
+        return next
+      })
+      return ''
+    } catch (error) {
+      console.error('Could not clear matching decision from Supabase:', error)
+      return error instanceof Error ? error.message : 'Could not clear the matching decision from Supabase.'
     }
   }
 
@@ -294,7 +343,13 @@ function App() {
         {dataNotice && <div className="notice storage-warning">{dataNotice}</div>}
         {screen === 'Dashboard' && <Dashboard imports={savedImports} />}
         {screen === 'Uploads' && <Uploads imports={savedImports} onSave={saveImports} onRemoveSaved={removeSavedImport} disabled={dataLoading || Boolean(dataError)} />}
-        {screen === 'Matching' && <Matching />}
+        {screen === 'Matching' && <Matching
+          imports={savedImports}
+          decisions={matchDecisions}
+          onSaveDecision={saveMatchDecision}
+          onClearDecision={clearMatchDecision}
+          disabled={dataLoading || Boolean(dataError)}
+        />}
         {screen === 'Food cost' && <FoodCost
           imports={savedImports}
           manualRows={manualFoodCosts}
@@ -584,24 +639,106 @@ function ReportPreview({ report, onOutletChange, onRemove }: {
   )
 }
 
-function Matching() {
-  const [items, setItems] = useState([
-    { id: 'ZM-1042', platform: 'Zomato', date: '2026-12-12', amount: rupeesToPaise(459.23), status: 'Needs review' },
-    { id: 'SW-8821', platform: 'Swiggy', date: '2026-12-12', amount: rupeesToPaise(320), status: 'Needs review' },
-  ])
-  function runMatch() {
-    const orderloop = [
-      { id: 'OL-3001', paidPaise: rupeesToPaise(459.23), datetime: '2026-12-12T13:20:00', orderId: 'ZM-1042' },
-      { id: 'OL-3002', paidPaise: rupeesToPaise(320), datetime: '2026-12-12T14:10:00' },
-    ]
-    setItems((old) => old.map((item) => {
-      const result = matchPlatformOrder({ id: item.id, paidPaise: item.amount, datetime: item.date }, orderloop)
-      return { ...item, status: result.status === 'matched' ? `Matched: ${result.matchId}` : 'Needs review' }
-    }))
+function Matching({
+  imports,
+  decisions,
+  onSaveDecision,
+  onClearDecision,
+  disabled,
+}: {
+  imports: ParsedReport[]
+  decisions: Record<string, MatchReviewDecision>
+  onSaveDecision: (outlet: string, platformOrderKey: string, orderloopOrderKey: string | null) => Promise<string>
+  onClearDecision: (outlet: string, platformOrderKey: string) => Promise<string>
+  disabled: boolean
+}) {
+  const [selectionOverrides, setSelectionOverrides] = useState<Record<string, string>>({})
+  const [busyKey, setBusyKey] = useState('')
+  const [error, setError] = useState('')
+  const items = buildMatchReviewItems(imports, decisions)
+  const matchedCount = items.filter((item) => item.matchStatus === 'matched').length
+  const reviewCount = items.filter((item) => item.matchStatus === 'review').length
+  const unmatchedCount = items.filter((item) => item.matchStatus === 'unmatched').length
+
+  async function saveDecision(item: (typeof items)[number], orderloopKey: string | null) {
+    setBusyKey(item.key)
+    setError('')
+    const message = await onSaveDecision(item.outlet, item.key, orderloopKey)
+    if (message) setError(message)
+    else setSelectionOverrides((current) => ({ ...current, [item.key]: orderloopKey ?? '' }))
+    setBusyKey('')
   }
+
+  async function clearDecision(item: (typeof items)[number]) {
+    setBusyKey(item.key)
+    setError('')
+    const message = await onClearDecision(item.outlet, item.key)
+    if (message) setError(message)
+    else setSelectionOverrides((current) => {
+      const next = { ...current }
+      delete next[item.key]
+      return next
+    })
+    setBusyKey('')
+  }
+
   return (
-    <section><div className="page-heading"><div><h1>Matching review</h1><p>Platform orders requiring a certain match</p></div><button onClick={runMatch}>Run matching</button></div>
-      <div className="table-card"><table><thead><tr><th>Platform order</th><th>Platform</th><th>Date</th><th>Paid amount</th><th>Status</th><th>Action</th></tr></thead><tbody>{items.map((item) => <tr key={item.id}><td>{item.id}</td><td>{item.platform}</td><td>{item.date}</td><td>{formatPaise(item.amount)}</td><td><span className={item.status.startsWith('Matched') ? 'badge ok' : 'badge pending'}>{item.status}</span></td><td><button className="small" onClick={() => setItems((old) => old.map((row) => row.id === item.id ? { ...row, status: 'Matched manually' } : row))}>Review</button></td></tr>)}</tbody></table></div>
+    <section>
+      <div className="page-heading"><div><h1>Matching review</h1><p>Compare saved platform settlement orders with Orderloop bills for the same outlet and date.</p></div></div>
+      {error && <div className="error">{error}</div>}
+      <div className="card-grid">
+        <Card title="Platform orders" value={String(items.length)} />
+        <Card title="Matched" value={String(matchedCount)} />
+        <Card title="Needs review" value={String(reviewCount)} accent />
+        <Card title="Unmatched" value={String(unmatchedCount)} />
+      </div>
+      <p className="data-note">Matching compares net order value with Orderloop taxable value within ₹1. Canceled or failed platform orders are excluded. Review decisions are saved in Supabase.</p>
+      {items.length === 0
+        ? <div className="empty-state">No platform orders found. Upload and save a Zomato or Swiggy settlement report and an Orderloop bill register for matching.</div>
+        : <div className="table-card"><table><thead><tr>
+          <th>Outlet</th><th>Platform order</th><th>Platform</th><th>Date</th><th>Net order value</th><th>Orderloop bill</th><th>Status</th><th>Review action</th>
+        </tr></thead><tbody>{items.map((item) => {
+          const selection = selectionOverrides[item.key] ??
+            (item.hasSavedDecision ? item.selectedOrderloopKey ?? '' : item.selectedOrderloopKey ?? item.suggestedOrderloopKey ?? '')
+          const statusLabel = item.matchStatus === 'matched'
+            ? item.hasSavedDecision ? 'Matched (reviewed)' : 'Matched automatically'
+            : item.matchStatus === 'excluded'
+              ? `Excluded${item.status ? `: ${item.status}` : ''}`
+              : item.matchStatus === 'unmatched'
+                ? 'Marked unmatched'
+                : 'Needs review'
+          return <tr key={item.key}>
+            <td>{item.outlet || 'Unknown outlet'}</td>
+            <td>{item.reference || '—'}</td>
+            <td>{item.platform}</td>
+            <td>{item.date ?? '—'}</td>
+            <td>{item.amountPaise === null ? '—' : formatPaise(item.amountPaise)}</td>
+            <td>
+              <select
+                aria-label={`Orderloop bill for ${item.reference}`}
+                value={selection}
+                disabled={disabled || busyKey === item.key || item.matchStatus === 'excluded'}
+                onChange={(event) => setSelectionOverrides((current) => ({ ...current, [item.key]: event.target.value }))}
+              >
+                <option value="">Select a bill…</option>
+                {item.orderloopCandidates.map((candidate) => (
+                  <option key={candidate.key} value={candidate.key}>
+                    {candidate.reference || 'Unnumbered bill'} · {candidate.amountPaise === null ? '—' : formatPaise(candidate.amountPaise)}
+                  </option>
+                ))}
+              </select>
+            </td>
+            <td><span className={`badge ${item.matchStatus === 'matched' ? 'ok' : item.matchStatus === 'excluded' ? '' : 'pending'}`}>{statusLabel}</span></td>
+            <td><div className="row-actions">
+              <button className="small" disabled={disabled || busyKey === item.key || !selection || item.matchStatus === 'excluded'}
+                onClick={() => { void saveDecision(item, selection) }}>Save match</button>
+              <button className="small" disabled={disabled || busyKey === item.key || item.matchStatus === 'excluded'}
+                onClick={() => { void saveDecision(item, null) }}>Mark unmatched</button>
+              {item.hasSavedDecision && <button className="remove-button" disabled={disabled || busyKey === item.key}
+                onClick={() => { void clearDecision(item) }}>Clear decision</button>}
+            </div></td>
+          </tr>
+        })}</tbody></table></div>}
     </section>
   )
 }

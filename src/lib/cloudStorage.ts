@@ -1,6 +1,7 @@
 import { supabase } from './supabase'
 import { normalizeSavedReports } from './imports'
 import type { ParsedReport } from './imports'
+import { matchDecisionKey, type MatchReviewDecision } from './match'
 
 export type CashInwardState = {
   values: Record<string, number>
@@ -107,6 +108,63 @@ export async function deleteCloudReport(report: ParsedReport): Promise<void> {
     .eq('import_type', report.reportType)
     .eq('file_hash', report.hash)
   if (error) throw new Error(`Could not remove the report from Supabase: ${error.message}`)
+}
+
+export async function loadCloudMatchDecisions(): Promise<Record<string, MatchReviewDecision>> {
+  const { data, error } = await client()
+    .from('match_review_decisions')
+    .select('platform_order_key,orderloop_order_key,outlets(name)')
+  if (error) throw new Error(`Could not load matching decisions from Supabase: ${error.message}`)
+
+  const decisions: Record<string, MatchReviewDecision> = {}
+  for (const rawRow of data ?? []) {
+    const row = rawRow as {
+      platform_order_key: string
+      orderloop_order_key: string | null
+      outlets: { name: string } | { name: string }[] | null
+    }
+    const joinedOutlet = Array.isArray(row.outlets) ? row.outlets[0] : row.outlets
+    if (!joinedOutlet?.name || !row.platform_order_key) {
+      console.error('Skipping malformed matching decision from Supabase.')
+      continue
+    }
+    const decision: MatchReviewDecision = {
+      outlet: joinedOutlet.name,
+      platformOrderKey: row.platform_order_key,
+      orderloopOrderKey: row.orderloop_order_key,
+    }
+    decisions[matchDecisionKey(decision.outlet, decision.platformOrderKey)] = decision
+  }
+  return decisions
+}
+
+export async function saveCloudMatchDecision(
+  outletName: string,
+  platformOrderKey: string,
+  orderloopOrderKey: string | null,
+  userId: string,
+): Promise<void> {
+  const outlet = (await outletLookup()).get(normalizeOutlet(outletName))
+  if (!outlet) throw new Error(`Outlet "${outletName}" is not configured in Supabase.`)
+  const { error } = await client().from('match_review_decisions').upsert({
+    outlet_id: outlet.id,
+    platform_order_key: platformOrderKey,
+    orderloop_order_key: orderloopOrderKey,
+    status: orderloopOrderKey ? 'matched' : 'unmatched',
+    reviewed_by: userId,
+    updated_at: new Date().toISOString(),
+  }, { onConflict: 'outlet_id,platform_order_key' })
+  if (error) throw new Error(`Could not save the matching decision to Supabase: ${error.message}`)
+}
+
+export async function deleteCloudMatchDecision(outletName: string, platformOrderKey: string): Promise<void> {
+  const outlet = (await outletLookup()).get(normalizeOutlet(outletName))
+  if (!outlet) throw new Error(`Outlet "${outletName}" is not configured in Supabase.`)
+  const { error } = await client().from('match_review_decisions')
+    .delete()
+    .eq('outlet_id', outlet.id)
+    .eq('platform_order_key', platformOrderKey)
+  if (error) throw new Error(`Could not clear the matching decision from Supabase: ${error.message}`)
 }
 
 export async function loadCloudCashInward(): Promise<CashInwardState> {
