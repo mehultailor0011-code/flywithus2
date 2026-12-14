@@ -12,27 +12,34 @@ import {
 } from './lib/money'
 import { buildMatchReviewItems, matchDecisionKey, type MatchReviewDecision } from './lib/match'
 import { exportCsv } from './lib/exportCsv'
-import { channelFromRegister, mappedOutletForReport, parseMoneyToPaise, parseReport, reportLabel, sumImportedFieldPaise } from './lib/imports'
-import type { OutletPlatformMapping, ParsedReport, ReportType } from './lib/imports'
-import { isWithinDateRange, overlapsDateRange } from './lib/dateRange'
+import { mappedOutletForReport, parseMoneyToPaise, parseReport, reportLabel } from './lib/imports'
+import type { OutletPlatformMapping, ParsedReport } from './lib/imports'
 import type { DateRange } from './lib/dateRange'
+import { buildDashboardData } from './lib/dashboard'
+import type { DashboardData } from './lib/dashboard'
 import FlyWithUsLoader, { FLY_WITH_US_LOADER_CYCLE_MS } from './components/FlyWithUsLoader'
 import {
   loadCloudCashInward,
+  loadCloudDailyExpenses,
+  loadCloudMonthlyExpenses,
   loadCloudManualFoodCosts,
   loadCloudOutletMappings,
   loadCloudReports,
   migrateLegacyBrowserData,
   saveCloudCashInward,
+  saveCloudDailyExpense,
+  saveCloudMonthlyExpense,
   saveCloudManualFoodCost,
   saveCloudReports,
   deleteCloudReport,
   deleteCloudManualFoodCost,
+  deleteCloudDailyExpense,
+  deleteCloudMonthlyExpense,
   loadCloudMatchDecisions,
   saveCloudMatchDecision,
   deleteCloudMatchDecision,
 } from './lib/cloudStorage'
-import type { CashInwardState, ManualFoodCost } from './lib/cloudStorage'
+import type { CashInwardState, DailyExpense, ManualFoodCost, MonthlyExpense } from './lib/cloudStorage'
 
 type Screen = 'Dashboard' | 'Uploads' | 'Matching' | 'Food cost' | 'Expenses' | 'Cash Inward' | 'Tally' | 'Settings'
 type FoodCostChange = { outlet: string; item: string; variant: string; cost: number; effective: string }
@@ -86,12 +93,15 @@ function App() {
   const [dateFrom, setDateFrom] = useState('2026-12-01')
   const [dateTo, setDateTo] = useState('2026-12-13')
   const [appliedDateRange, setAppliedDateRange] = useState<DateRange>({ from: '2026-12-01', to: '2026-12-13' })
+  const [selectedOutlet, setSelectedOutlet] = useState('All outlets')
   const [dateFilterError, setDateFilterError] = useState('')
   const [savedImports, setSavedImports] = useState<ParsedReport[]>([])
   const [outletMappings, setOutletMappings] = useState<OutletPlatformMapping[]>([])
   const [matchDecisions, setMatchDecisions] = useState<Record<string, MatchReviewDecision>>({})
   const [cashState, setCashState] = useState<CashInwardState>({ values: {}, denominations: {} })
   const [manualFoodCosts, setManualFoodCosts] = useState<ManualFoodCost[]>([])
+  const [dailyExpenses, setDailyExpenses] = useState<DailyExpense[]>([])
+  const [monthlyExpenses, setMonthlyExpenses] = useState<MonthlyExpense[]>([])
   const [dataLoading, setDataLoading] = useState(false)
   const [dataError, setDataError] = useState('')
   const [dataNotice, setDataNotice] = useState('')
@@ -133,6 +143,8 @@ function App() {
         setMatchDecisions({})
         setCashState({ values: {}, denominations: {} })
         setManualFoodCosts([])
+        setDailyExpenses([])
+        setMonthlyExpenses([])
       }
     })
     return () => {
@@ -156,15 +168,19 @@ function App() {
           : 'Some old browser-only data was not migrated. See the browser console.'
       }
       try {
-        const [reports, cash, foodCosts] = await Promise.all([
+        const [reports, cash, foodCosts, daily, monthly] = await Promise.all([
           loadCloudReports(),
           loadCloudCashInward(),
           loadCloudManualFoodCosts(),
+          loadCloudDailyExpenses(),
+          loadCloudMonthlyExpenses(),
         ])
         if (!active) return
         setSavedImports(reports)
         setCashState(cash)
         setManualFoodCosts(foodCosts)
+        setDailyExpenses(daily)
+        setMonthlyExpenses(monthly)
         setDataNotice(migrationNotice)
         try {
           const mappings = await loadCloudOutletMappings()
@@ -395,6 +411,50 @@ function App() {
     }
   }
 
+  async function addDailyExpense(expense: DailyExpense): Promise<string> {
+    try {
+      await saveCloudDailyExpense(expense)
+      setDailyExpenses(await loadCloudDailyExpenses())
+      return ''
+    } catch (error) {
+      console.error('Could not save daily expense in Supabase:', error)
+      return error instanceof Error ? error.message : 'Could not save daily expense to Supabase.'
+    }
+  }
+
+  async function removeDailyExpense(id: string): Promise<string> {
+    try {
+      await deleteCloudDailyExpense(id)
+      setDailyExpenses((current) => current.filter((item) => item.id !== id))
+      return ''
+    } catch (error) {
+      console.error('Could not remove daily expense from Supabase:', error)
+      return error instanceof Error ? error.message : 'Could not remove daily expense from Supabase.'
+    }
+  }
+
+  async function addMonthlyExpense(expense: MonthlyExpense): Promise<string> {
+    try {
+      await saveCloudMonthlyExpense(expense)
+      setMonthlyExpenses(await loadCloudMonthlyExpenses())
+      return ''
+    } catch (error) {
+      console.error('Could not save monthly expense in Supabase:', error)
+      return error instanceof Error ? error.message : 'Could not save monthly expense to Supabase.'
+    }
+  }
+
+  async function removeMonthlyExpense(id: string): Promise<string> {
+    try {
+      await deleteCloudMonthlyExpense(id)
+      setMonthlyExpenses((current) => current.filter((item) => item.id !== id))
+      return ''
+    } catch (error) {
+      console.error('Could not remove monthly expense from Supabase:', error)
+      return error instanceof Error ? error.message : 'Could not remove monthly expense from Supabase.'
+    }
+  }
+
   function applyDateFilter() {
     if (dateFrom && dateTo && dateFrom > dateTo) {
       setDateFilterError('From date must be on or before To date.')
@@ -406,6 +466,13 @@ function App() {
 
   if (authLoading) return <FlyWithUsLoader label="Checking your session" />
   if (!authed) return <Login email={email} password={password} setEmail={setEmail} setPassword={setPassword} error={authError} login={login} demo={!supabase} />
+
+  const outletChoices = [...new Set([
+    ...outlets,
+    ...importedOutlets(savedImports),
+    ...dailyExpenses.map((expense) => expense.outlet),
+    ...monthlyExpenses.map((expense) => expense.outlet),
+  ])].sort()
 
   return (
     <div className="app">
@@ -422,11 +489,26 @@ function App() {
           onFromChange={setDateFrom}
           onToChange={setDateTo}
           onSearch={applyDateFilter}
+          outlet={selectedOutlet}
+          outletChoices={outletChoices}
+          onOutletChange={setSelectedOutlet}
         />
         {dataLoading && <div className="storage-warning">Loading saved reports and cash inward from Supabase…</div>}
         {dataError && <div className="storage-warning">{dataError}</div>}
         {dataNotice && <div className="notice storage-warning">{dataNotice}</div>}
-        {screen === 'Dashboard' && <Dashboard imports={savedImports} dateRange={appliedDateRange} />}
+        {screen === 'Dashboard' && <Dashboard
+          data={buildDashboardData({
+            imports: savedImports,
+            manualFoodCosts,
+            dailyExpenses,
+            monthlyExpenses,
+            cashState,
+            dateRange: appliedDateRange,
+            outlet: selectedOutlet,
+          })}
+          dateRange={appliedDateRange}
+          outlet={selectedOutlet}
+        />}
         {screen === 'Uploads' && <Uploads imports={savedImports} outletMappings={outletMappings} onSave={saveImports} onRemoveSaved={removeSavedImport} disabled={dataLoading || Boolean(dataError)} />}
         {screen === 'Matching' && <Matching
           imports={savedImports}
@@ -444,7 +526,16 @@ function App() {
           onUpdateImportedRow={updateFoodCostRow}
           onRemoveImportedRow={removeFoodCostRow}
         />}
-        {screen === 'Expenses' && <Expenses />}
+        {screen === 'Expenses' && <Expenses
+          imports={savedImports}
+          daily={dailyExpenses}
+          monthly={monthlyExpenses}
+          onAddDaily={addDailyExpense}
+          onRemoveDaily={removeDailyExpense}
+          onAddMonthly={addMonthlyExpense}
+          onRemoveMonthly={removeMonthlyExpense}
+          disabled={dataLoading || Boolean(dataError)}
+        />}
         {screen === 'Cash Inward' && <CashInward imports={savedImports} cashState={cashState} onSave={saveCashInward} disabled={dataLoading || Boolean(dataError)} />}
         {screen === 'Tally' && <Tally imports={savedImports} cashState={cashState} />}
         {screen === 'Settings' && <Settings imports={savedImports} />}
@@ -476,21 +567,26 @@ function Topbar({
   from,
   to,
   error,
+  outlet,
+  outletChoices,
   onFromChange,
   onToChange,
   onSearch,
+  onOutletChange,
 }: {
   from: string
   to: string
   error: string
+  outlet: string
+  outletChoices: string[]
   onFromChange: (value: string) => void
   onToChange: (value: string) => void
   onSearch: () => void
+  onOutletChange: (value: string) => void
 }) {
-  const [outlet, setOutlet] = useState('All outlets')
   return (
     <header className="topbar">
-      <div><label>Outlet<select value={outlet} onChange={(event) => setOutlet(event.target.value)}><option>All outlets</option>{outlets.map((item) => <option key={item}>{item}</option>)}</select></label></div>
+      <div><label>Outlet<select value={outlet} onChange={(event) => onOutletChange(event.target.value)}><option>All outlets</option>{outletChoices.map((item) => <option key={item}>{item}</option>)}</select></label></div>
       <div className="date-filter">
         <label>From<input aria-label="From date" type="date" value={from} onChange={(event) => onFromChange(event.target.value)} /></label>
         <label>To<input aria-label="To date" type="date" value={to} onChange={(event) => onToChange(event.target.value)} /></label>
@@ -501,127 +597,101 @@ function Topbar({
   )
 }
 
-type DashboardDay = {
-  date: string
-  outlet: string
-  direct: number
-  zomato: number
-  swiggy: number
-  missing: string[]
-}
-
-function Dashboard({ imports, dateRange }: { imports: ParsedReport[]; dateRange: DateRange }) {
-  const days = new Map<string, DashboardDay>()
-  const coverage = new Map<string, Set<ReportType>>()
-  const zomatoRowsByDay = new Map<string, { date: string; outlet: string; rows: ParsedReport['rows'] }>()
-
-  function ensureDay(date: string, outlet: string) {
-    const key = `${date}|${outlet}`
-    if (!days.has(key)) days.set(key, { date, outlet, direct: 0, zomato: 0, swiggy: 0, missing: [] })
-    return days.get(key)!
-  }
-
-  for (const imported of imports) {
-    const outlet = imported.outlet || 'Unknown outlet'
-    if (imported.reportType !== 'orderloop-register' &&
-      imported.reportType !== 'zomato-settlement' &&
-      imported.reportType !== 'swiggy-settlement') continue
-    if ((imported.reportType === 'zomato-settlement' || imported.reportType === 'swiggy-settlement')
-      && imported.periodStart && imported.periodEnd) {
-      const current = new Date(`${imported.periodStart}T12:00:00`)
-      const last = new Date(`${imported.periodEnd}T12:00:00`)
-      while (current <= last) {
-        const date = current.toISOString().slice(0, 10)
-        const key = `${date}|${outlet}`
-        ensureDay(date, outlet)
-        if (!coverage.has(key)) coverage.set(key, new Set())
-        coverage.get(key)!.add(imported.reportType)
-        current.setDate(current.getDate() + 1)
-      }
-    }
-
-    for (const row of imported.rows) {
-      if (!row.date) continue
-      const day = ensureDay(row.date, row.outlet || outlet)
-      if (imported.reportType === 'orderloop-register' && channelFromRegister(row.channel) === 'direct') {
-        day.direct += row.salesPaise ?? 0
-      } else if (imported.reportType === 'zomato-settlement' && row.status.toLowerCase().includes('delivered')) {
-        const rowOutlet = row.outlet || outlet
-        const key = `${row.date}|${rowOutlet}`
-        if (!zomatoRowsByDay.has(key)) zomatoRowsByDay.set(key, { date: row.date, outlet: rowOutlet, rows: [] })
-        zomatoRowsByDay.get(key)!.rows.push(row)
-      } else if (imported.reportType === 'swiggy-settlement' &&
-        row.channel.toLowerCase() === 'swiggy' && row.status.toLowerCase() === 'delivered') {
-        day.swiggy += row.payoutPaise ?? 0
-      }
-    }
-  }
-
-  for (const { date, outlet, rows: zomatoRows } of zomatoRowsByDay.values()) {
-    const amount = sumImportedFieldPaise(zomatoRows, 'Order level Payout', (row) => row.payoutPaise)
-    const day = ensureDay(date, outlet)
-    day.zomato += amount ?? zomatoRows.reduce((total, row) => total + (row.payoutPaise ?? 0), 0)
-  }
-
-  const rows = [...days.values()]
-    .filter((row) => isWithinDateRange(row.date, dateRange))
-    .sort((a, b) => a.date.localeCompare(b.date) || a.outlet.localeCompare(b.outlet))
-  for (const row of rows) {
-    const present = coverage.get(`${row.date}|${row.outlet}`) ?? new Set<ReportType>()
-    if (!present.has('zomato-settlement')) row.missing.push('Zomato')
-    if (!present.has('swiggy-settlement')) row.missing.push('Swiggy')
-  }
-  const directTotal = rows.reduce((sum, row) => sum + row.direct, 0)
-  const zomatoTotal = rows.reduce((sum, row) => sum + row.zomato, 0)
-  const swiggyTotal = rows.reduce((sum, row) => sum + row.swiggy, 0)
-  const pendingCount = rows.filter((row) => row.missing.length > 0).length
-  const zomatoReports = imports.filter((imported) =>
-    imported.reportType === 'zomato-settlement' &&
-    imported.zomatoSummary &&
-    overlapsDateRange(imported.periodStart, imported.periodEnd, dateRange),
-  )
+function Dashboard({ data, dateRange, outlet }: { data: DashboardData; dateRange: DateRange; outlet: string }) {
+  const { rows, totals } = data
+  const money = (value: number | null) => value === null ? 'Pending' : formatPaise(value)
+  const pendingDays = rows.filter((row) => row.pending.length > 0).length
+  const channels = [
+    { key: 'orderloop', label: 'Orderloop' },
+    { key: 'zomato', label: 'Zomato' },
+    { key: 'swiggy', label: 'Swiggy' },
+  ] as const
   const exportRows = rows.map((row) => ({
     Date: row.date,
     Outlet: row.outlet,
-    'Direct sales ex-GST': formatPaise(row.direct),
-    'Zomato order-level payout': formatPaise(row.zomato),
-    'Swiggy net payout': formatPaise(row.swiggy),
-    'Final profit': 'Not calculated',
-    Status: row.missing.length ? `Pending platform data: ${row.missing.join(', ')}` : 'Incomplete: food cost and expenses not imported',
+    'Orderloop payout': money(row.channels.orderloop.netPayoutPaise),
+    'Zomato payout': money(row.channels.zomato.netPayoutPaise),
+    'Swiggy payout': money(row.channels.swiggy.netPayoutPaise),
+    'Food cost': money(row.foodCostPaise),
+    Expenses: money(row.expensesPaise),
+    'After food cost': money(row.afterFoodCostPaise),
+    'After expenses': money(row.afterExpensesPaise),
+    'Cash inward': money(row.cashInwardPaise),
+    'Tally short/excess': money(row.tallyShortExcessPaise),
+    Status: row.pending.length ? `Pending: ${row.pending.join('; ')}` : 'Complete',
   }))
 
   return (
     <section>
-      <div className="page-heading"><div><h1>Dashboard</h1><p>Showing {dateRange.from || 'any date'} to {dateRange.to || 'any date'}</p></div>{rows.length > 0 && <button onClick={() => exportCsv('pnl.csv', exportRows)}>Export CSV</button>}</div>
-      <p className="data-note">Final profit is withheld until food cost and expense data are available. Platform reports can be added later; saved dates will update automatically.</p>
+      <div className="page-heading">
+        <div><h1>Dashboard</h1><p>{outlet} · {dateRange.from || 'any date'} to {dateRange.to || 'any date'}</p></div>
+        {rows.length > 0 && <button onClick={() => exportCsv('pnl.csv', exportRows)}>Export CSV</button>}
+      </div>
       <div className="cards">
-        <Card title="Direct sales ex-GST" value={formatPaise(directTotal)} />
-        <Card title="Zomato order-level payout" value={formatPaise(zomatoTotal)} />
-        <Card title="Swiggy net payout" value={formatPaise(swiggyTotal)} />
-        <Card title="Pending platform days" value={String(pendingCount)} accent />
+        <Card title="Net payout" value={money(totals.netPayoutPaise)} />
+        <Card title="After food cost" value={money(totals.afterFoodCostPaise)} />
+        <Card title="After expenses" value={money(totals.afterExpensesPaise)} accent />
+        <Card title="Pending days" value={String(pendingDays)} />
       </div>
+      {data.swiggyAdsPending && <p className="warning-text">Swiggy Ads are not available in the saved report. Swiggy payout is provisional and uses order-level payouts only.</p>}
+      {data.hasToingOrders && <p className="warning-text">This period includes Toing orders; they are not included in the Swiggy channel totals.</p>}
+
       <div className="table-card">
-        <h2>Zomato settlement totals</h2>
-        <p className="data-note">Report-period amounts are shown in full when the report overlaps the selected dates; they are not split across days.</p>
-        <table><thead><tr><th>Report period</th><th>Outlet</th><th>Net order value</th><th>Subtotal (items total)</th><th>Net payout</th><th>Deductions (subtotal - payout)</th></tr></thead>
-          <tbody>{zomatoReports.map((item) => {
-            const summary = item.zomatoSummary!
-            return <tr key={item.hash}>
-              <td>{item.periodStart ?? '—'} to {item.periodEnd ?? '—'}</td>
-              <td>{item.outlet}</td>
-              <td>{formatPaise(summary.netOrderValuePaise)}</td>
-              <td>{formatPaise(summary.subtotalPaise)}</td>
-              <td>{formatPaise(summary.netPayoutPaise)}</td>
-              <td>{formatPaise(summary.subtotalPaise - summary.netPayoutPaise)}</td>
-            </tr>
-          })}</tbody>
+        <h2>Channel summary</h2>
+        <table><thead><tr><th>Channel</th><th>Net payout</th><th>Subtotal</th><th>Net order value</th></tr></thead>
+          <tbody>{channels.map(({ key, label }) => <tr key={key}>
+            <th>{label}{totals.channels[key].payoutProvisional ? ' *' : ''}</th>
+            <td>{money(totals.channels[key].netPayoutPaise)}</td>
+            <td>{money(totals.channels[key].subtotalPaise)}</td>
+            <td>{money(totals.channels[key].netOrderValuePaise)}</td>
+          </tr>)}</tbody>
         </table>
-        {zomatoReports.length === 0 && <p>No Zomato settlement totals found for this date range.</p>}
+        {data.swiggyAdsPending && <p className="data-note">* Provisional: Swiggy Ads were not detected, so they have not been deducted.</p>}
       </div>
-      <div className="table-card"><table><thead><tr><th>Date</th><th>Outlet</th><th>Direct sales ex-GST</th><th>Zomato order-level payout</th><th>Swiggy net payout</th><th>Food cost</th><th>Expenses</th><th>Final profit</th><th>Status</th></tr></thead>
-        <tbody>{rows.map((row) => <tr key={`${row.date}-${row.outlet}`}><td>{row.date}</td><td>{row.outlet}</td><td>{formatPaise(row.direct)}</td><td>{formatPaise(row.zomato)}</td><td>{formatPaise(row.swiggy)}</td><td>—</td><td>—</td><td className="strong">—</td><td><span className="badge pending">{row.missing.length ? `Pending: ${row.missing.join(', ')}` : 'Incomplete: food cost / expenses'}</span></td></tr>)}</tbody>
-      </table></div>
-      {rows.length === 0 && <div className="empty-state">No saved report data yet. Open Uploads, add one or more reports, review the extracted rows, then save. You do not need to upload every report at once.</div>}
+
+      <div className="table-card">
+        <h2>Costs, expenses and cash</h2>
+        <table><thead><tr><th>Measure</th><th>Orderloop</th><th>Zomato</th><th>Swiggy</th><th>Total</th></tr></thead>
+          <tbody>
+            <tr><th>Food cost</th>{channels.map(({ key }) => <td key={key}>{money(totals.channelFoodCostPaise[key])}</td>)}<td>{money(totals.foodCostPaise)}</td></tr>
+            <tr><th>Expenses</th><td colSpan={3}>Daily expenses + monthly fixed expenses allocated by calendar day</td><td>{money(totals.expensesPaise)}</td></tr>
+            <tr><th>Cash inward</th><td colSpan={3}>Entered cash counts</td><td>{money(totals.cashInwardPaise)}</td></tr>
+            <tr><th>Tally short / excess</th><td colSpan={3}>Cash inward less POS cash and reported cash expenses</td><td>{money(totals.tallyShortExcessPaise)}</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div className="table-card">
+        <h2>Top 10 items · selected range</h2>
+        {!data.topItemsComplete
+          ? <p className="data-note">Pending item quantities for the full selected range. {data.topItemsMissing.join('; ')}</p>
+          : data.topItems.length === 0
+            ? <p>No item sales found for this range.</p>
+            : <table><thead><tr><th>Item</th><th>Orderloop qty</th><th>Zomato qty</th><th>Swiggy qty</th><th>Total qty</th></tr></thead>
+              <tbody>{data.topItems.map((item) => <tr key={item.item}>
+                <td>{item.item}</td><td>{item.orderloopQty}</td><td>{item.zomatoQty}</td><td>{item.swiggyQty}</td><td className="strong">{item.totalQty}</td>
+              </tr>)}</tbody></table>}
+      </div>
+
+      <div className="table-card">
+        <h2>Day-wise outlet summary</h2>
+        <table><thead><tr>
+          <th>Date</th><th>Outlet</th><th>Orderloop payout</th><th>Zomato payout</th><th>Swiggy payout</th>
+          <th>Food cost</th><th>Expenses</th><th>After food cost</th><th>After expenses</th><th>Cash inward</th><th>Short / excess</th><th>Status</th>
+        </tr></thead>
+          <tbody>{rows.map((row) => <tr key={`${row.date}-${row.outlet}`}>
+            <td>{row.date}</td><td>{row.outlet}</td>
+            <td>{money(row.channels.orderloop.netPayoutPaise)}</td>
+            <td>{money(row.channels.zomato.netPayoutPaise)}</td>
+            <td>{money(row.channels.swiggy.netPayoutPaise)}</td>
+            <td>{money(row.foodCostPaise)}</td><td>{money(row.expensesPaise)}</td>
+            <td>{money(row.afterFoodCostPaise)}</td><td className="strong">{money(row.afterExpensesPaise)}</td>
+            <td>{money(row.cashInwardPaise)}</td><td>{money(row.tallyShortExcessPaise)}</td>
+            <td><span className={`badge ${row.pending.length ? 'pending' : 'ok'}`}>{row.pending.length ? `Pending: ${row.pending.slice(0, 2).join(', ')}${row.pending.length > 2 ? '…' : ''}` : 'Complete'}</span></td>
+          </tr>)}</tbody>
+        </table>
+        {rows.length === 0 && <div className="empty-state">No saved report data for this outlet and date range. Add available files in Uploads; you do not need every platform report to save a day.</div>}
+      </div>
     </section>
   )
 }
@@ -1075,24 +1145,136 @@ function FoodCost({
   )
 }
 
-function Expenses() {
-  const [daily, setDaily] = useState([{ date: '2026-12-13', description: 'Cleaning supplies', amount: 150000 }])
+function Expenses({ imports, daily, monthly, onAddDaily, onRemoveDaily, onAddMonthly, onRemoveMonthly, disabled }: {
+  imports: ParsedReport[]
+  daily: DailyExpense[]
+  monthly: MonthlyExpense[]
+  onAddDaily: (expense: DailyExpense) => Promise<string>
+  onRemoveDaily: (id: string) => Promise<string>
+  onAddMonthly: (expense: MonthlyExpense) => Promise<string>
+  onRemoveMonthly: (id: string) => Promise<string>
+  disabled: boolean
+}) {
+  const [today] = useState(() => new Date().toISOString().slice(0, 10))
+  const [outlet, setOutlet] = useState(outlets[0])
+  const [date, setDate] = useState(today)
   const [description, setDescription] = useState('')
   const [amount, setAmount] = useState('')
-  function add(event: FormEvent) {
+  const [month, setMonth] = useState(today.slice(0, 7))
+  const [category, setCategory] = useState('')
+  const [monthlyAmount, setMonthlyAmount] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const outletChoices = [...new Set([...outlets, ...importedOutlets(imports), ...daily.map((row) => row.outlet), ...monthly.map((row) => row.outlet)])].sort()
+
+  async function addDaily(event: FormEvent) {
     event.preventDefault()
-    if (!description || !amount) return
-    setDaily((old) => [...old, { date: new Date().toISOString().slice(0, 10), description, amount: rupeesToPaise(Number(amount)) }])
-    setDescription(''); setAmount('')
+    const amountPaise = parseMoneyToPaise(amount)
+    if (!outlet || !date || !description.trim() || amountPaise === null || amountPaise < 0) {
+      setError('Choose an outlet and date, enter a description, and enter a non-negative amount.')
+      return
+    }
+    setBusy(true)
+    try {
+      const saveError = await onAddDaily({
+        id: crypto.randomUUID(),
+        outlet,
+        date,
+        description: description.trim(),
+        amountPaise,
+      })
+      if (saveError) {
+        setError(saveError)
+        return
+      }
+      setDescription('')
+      setAmount('')
+      setError('')
+    } finally {
+      setBusy(false)
+    }
   }
-  const monthly = [
-    ['Rent', 4500000], ['Staff salary', 3200000], ['Electricity', 78000], ['Gas', 42000],
-  ]
+
+  async function addMonthly(event: FormEvent) {
+    event.preventDefault()
+    const amountPaise = parseMoneyToPaise(monthlyAmount)
+    if (!outlet || !month || !category.trim() || amountPaise === null || amountPaise < 0) {
+      setError('Choose an outlet and month, enter a category, and enter a non-negative amount.')
+      return
+    }
+    setBusy(true)
+    try {
+      const saveError = await onAddMonthly({
+        id: crypto.randomUUID(),
+        outlet,
+        month: `${month}-01`,
+        category: category.trim(),
+        amountPaise,
+      })
+      if (saveError) {
+        setError(saveError)
+        return
+      }
+      setCategory('')
+      setMonthlyAmount('')
+      setError('')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function removeExpense(id: string, type: 'daily' | 'monthly') {
+    if (!window.confirm('Remove this saved expense from Supabase?')) return
+    setBusy(true)
+    try {
+      const removeError = type === 'daily' ? await onRemoveDaily(id) : await onRemoveMonthly(id)
+      setError(removeError)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
-    <section><div className="page-heading"><div><h1>Expenses</h1><p>Daily and monthly fixed expenses</p></div></div>
-      <h2>Daily expenses</h2><form className="inline-form" onSubmit={add}><input placeholder="Description" value={description} onChange={(event) => setDescription(event.target.value)} /><input type="number" min="0" step="0.01" placeholder="Amount (Rs)" value={amount} onChange={(event) => setAmount(event.target.value)} /><button>Add expense</button></form>
-      <div className="table-card"><table><thead><tr><th>Date</th><th>Description</th><th>Amount</th></tr></thead><tbody>{daily.map((row, index) => <tr key={index}><td>{row.date}</td><td>{row.description}</td><td>{formatPaise(row.amount)}</td></tr>)}</tbody></table></div>
-      <h2>Monthly fixed expenses</h2><div className="table-card"><table><thead><tr><th>Category</th><th>Monthly amount</th><th>Per day</th></tr></thead><tbody>{monthly.map(([category, value]) => <tr key={String(category)}><td>{category}</td><td>{formatPaise(Number(value))}</td><td>{formatPaise(Math.round(Number(value) / 31))}</td></tr>)}</tbody></table></div>
+    <section>
+      <div className="page-heading"><div><h1>Expenses</h1><p>Daily and monthly fixed expenses are saved to Supabase and allocated by outlet.</p></div></div>
+      {error && <div className="error food-cost-error" role="alert">{error}</div>}
+      {disabled && <p className="data-note">Waiting for Supabase data to finish loading.</p>}
+      <div className="table-card">
+        <h2>Add daily expense</h2>
+        <form className="inline-form" onSubmit={(event) => { void addDaily(event) }}>
+          <select aria-label="Daily expense outlet" value={outlet} onChange={(event) => setOutlet(event.target.value)}>{outletChoices.map((name) => <option key={name}>{name}</option>)}</select>
+          <input aria-label="Daily expense date" type="date" value={date} onChange={(event) => setDate(event.target.value)} required />
+          <input aria-label="Daily expense description" placeholder="Description" value={description} onChange={(event) => setDescription(event.target.value)} required />
+          <input aria-label="Daily expense amount in rupees" type="number" min="0" step="0.01" placeholder="Amount (Rs)" value={amount} onChange={(event) => setAmount(event.target.value)} required />
+          <button disabled={busy || disabled}>Save expense</button>
+        </form>
+        <table><thead><tr><th>Date</th><th>Outlet</th><th>Description</th><th>Amount</th><th>Action</th></tr></thead>
+          <tbody>{daily.map((row) => <tr key={row.id}><td>{row.date}</td><td>{row.outlet}</td><td>{row.description}</td><td>{formatPaise(row.amountPaise)}</td>
+            <td><button className="remove-button" disabled={busy || disabled} onClick={() => { void removeExpense(row.id, 'daily') }}>Remove</button></td></tr>)}</tbody>
+        </table>
+        {daily.length === 0 && <p>No manually saved daily expenses yet. Imported cash-movement expenses appear in dashboard/Tally calculations.</p>}
+      </div>
+      <div className="table-card">
+        <h2>Add monthly fixed expense</h2>
+        <form className="inline-form" onSubmit={(event) => { void addMonthly(event) }}>
+          <select aria-label="Monthly expense outlet" value={outlet} onChange={(event) => setOutlet(event.target.value)}>{outletChoices.map((name) => <option key={name}>{name}</option>)}</select>
+          <input aria-label="Fixed expense month" type="month" value={month} onChange={(event) => setMonth(event.target.value)} required />
+          <input aria-label="Fixed expense category" placeholder="Category (e.g. Rent)" value={category} onChange={(event) => setCategory(event.target.value)} required />
+          <input aria-label="Monthly expense amount in rupees" type="number" min="0" step="0.01" placeholder="Monthly amount (Rs)" value={monthlyAmount} onChange={(event) => setMonthlyAmount(event.target.value)} required />
+          <button disabled={busy || disabled}>Save fixed expense</button>
+        </form>
+        <table><thead><tr><th>Month</th><th>Outlet</th><th>Category</th><th>Monthly amount</th><th>Daily base</th><th>Action</th></tr></thead>
+          <tbody>{monthly.map((row) => {
+            const monthLabel = row.month.slice(0, 7)
+            const [year, monthNumber] = monthLabel.split('-').map(Number)
+            const days = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate()
+            return <tr key={row.id}><td>{monthLabel}</td><td>{row.outlet}</td><td>{row.category}</td><td>{formatPaise(row.amountPaise)}</td><td>{formatPaise(Math.floor(row.amountPaise / days))}</td>
+              <td><button className="remove-button" disabled={busy || disabled} onClick={() => { void removeExpense(row.id, 'monthly') }}>Remove</button></td></tr>
+          })}</tbody>
+        </table>
+        {monthly.length === 0 && <p>No monthly fixed expenses saved. The dashboard keeps expense-adjusted profit Pending until a daily and monthly expense source is available.</p>}
+        <p className="data-note">Monthly amounts are spread across the calendar days of that month; leftover paise are assigned one by one so the monthly total reconciles exactly.</p>
+      </div>
     </section>
   )
 }

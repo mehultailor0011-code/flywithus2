@@ -17,6 +17,22 @@ export type ManualFoodCost = {
   effective: string
 }
 
+export type DailyExpense = {
+  id: string
+  outlet: string
+  date: string
+  description: string
+  amountPaise: number
+}
+
+export type MonthlyExpense = {
+  id: string
+  outlet: string
+  month: string
+  category: string
+  amountPaise: number
+}
+
 type OutletRow = { id: string; name: string }
 
 function client() {
@@ -312,6 +328,104 @@ export async function saveCloudManualFoodCost(row: ManualFoodCost): Promise<void
 export async function deleteCloudManualFoodCost(id: string): Promise<void> {
   const { error } = await client().from('food_cost_items').delete().eq('id', id).eq('source', 'manual')
   if (error) throw new Error(`Could not remove manual food cost from Supabase: ${error.message}`)
+}
+
+export async function loadCloudDailyExpenses(): Promise<DailyExpense[]> {
+  const { data, error } = await client()
+    .from('daily_expenses')
+    .select('id,expense_date,description,amount_paise,outlets(name)')
+    .order('expense_date', { ascending: false })
+  if (error) throw new Error(`Could not load daily expenses from Supabase: ${error.message}`)
+  return (data ?? []).flatMap((rawRow) => {
+    const row = rawRow as {
+      id: string
+      expense_date: string
+      description: string
+      amount_paise: number | string
+      outlets: { name: string } | { name: string }[] | null
+    }
+    const joinedOutlet = Array.isArray(row.outlets) ? row.outlets[0] : row.outlets
+    const amountPaise = Number(row.amount_paise)
+    if (!joinedOutlet?.name || !row.id || !row.expense_date || !row.description ||
+      !Number.isSafeInteger(amountPaise) || amountPaise < 0) {
+      console.error('Skipping malformed daily expense data from Supabase.')
+      return []
+    }
+    return [{
+      id: row.id,
+      outlet: joinedOutlet.name,
+      date: row.expense_date,
+      description: row.description,
+      amountPaise,
+    }]
+  })
+}
+
+export async function saveCloudDailyExpense(expense: DailyExpense): Promise<void> {
+  const outlet = (await outletLookup()).get(normalizeOutlet(expense.outlet))
+  if (!outlet) throw new Error(`Outlet "${expense.outlet}" is not configured in Supabase.`)
+  const { error } = await client().from('daily_expenses').upsert({
+    id: expense.id,
+    outlet_id: outlet.id,
+    expense_date: expense.date,
+    description: expense.description,
+    amount_paise: expense.amountPaise,
+  }, { onConflict: 'outlet_id,expense_date,description' })
+  if (error) throw new Error(`Could not save daily expense to Supabase: ${error.message}`)
+}
+
+export async function deleteCloudDailyExpense(id: string): Promise<void> {
+  const { error } = await client().from('daily_expenses').delete().eq('id', id)
+  if (error) throw new Error(`Could not remove daily expense from Supabase: ${error.message}`)
+}
+
+export async function loadCloudMonthlyExpenses(): Promise<MonthlyExpense[]> {
+  const { data, error } = await client()
+    .from('monthly_expenses')
+    .select('id,month,category,amount_paise,outlets(name)')
+    .order('month', { ascending: false })
+  if (error) throw new Error(`Could not load monthly expenses from Supabase: ${error.message}`)
+  return (data ?? []).flatMap((rawRow) => {
+    const row = rawRow as {
+      id: string
+      month: string
+      category: string
+      amount_paise: number | string
+      outlets: { name: string } | { name: string }[] | null
+    }
+    const joinedOutlet = Array.isArray(row.outlets) ? row.outlets[0] : row.outlets
+    const amountPaise = Number(row.amount_paise)
+    if (!joinedOutlet?.name || !row.id || !row.month || !row.category ||
+      !Number.isSafeInteger(amountPaise) || amountPaise < 0) {
+      console.error('Skipping malformed monthly expense data from Supabase.')
+      return []
+    }
+    return [{
+      id: row.id,
+      outlet: joinedOutlet.name,
+      month: row.month,
+      category: row.category,
+      amountPaise,
+    }]
+  })
+}
+
+export async function saveCloudMonthlyExpense(expense: MonthlyExpense): Promise<void> {
+  const outlet = (await outletLookup()).get(normalizeOutlet(expense.outlet))
+  if (!outlet) throw new Error(`Outlet "${expense.outlet}" is not configured in Supabase.`)
+  const { error } = await client().from('monthly_expenses').upsert({
+    id: expense.id,
+    outlet_id: outlet.id,
+    month: expense.month,
+    category: expense.category,
+    amount_paise: expense.amountPaise,
+  }, { onConflict: 'outlet_id,month,category' })
+  if (error) throw new Error(`Could not save monthly expense to Supabase: ${error.message}`)
+}
+
+export async function deleteCloudMonthlyExpense(id: string): Promise<void> {
+  const { error } = await client().from('monthly_expenses').delete().eq('id', id)
+  if (error) throw new Error(`Could not remove monthly expense from Supabase: ${error.message}`)
 }
 
 export async function migrateLegacyBrowserData(userId: string): Promise<string> {

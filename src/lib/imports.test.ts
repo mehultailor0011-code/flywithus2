@@ -9,6 +9,27 @@ describe('report imports', () => {
     expect(parseMoneyToPaise('not available')).toBeNull()
   })
 
+  it('combines both Orderloop item quantity matrices by item', async () => {
+    const workbook = new ExcelJS.Workbook()
+    const channelMatrix = workbook.addWorksheet('Item x Channel Quantity Matrix')
+    channelMatrix.addRow(['Item', 'Delivery', 'Swiggy', 'Dine-in (QSR)', 'Toing', 'Takeaway', 'Zomato', 'Total'])
+    channelMatrix.addRow(['Pizza', 2, 1, 0, 0, 1, 3, 7])
+    const platformMatrix = workbook.addWorksheet('Item x Platform Quantity Matrix')
+    platformMatrix.addRow(['Item', 'Mobile App', 'POS', 'Total'])
+    platformMatrix.addRow(['Pizza', 4, 5, 9])
+
+    const bytes = await workbook.xlsx.writeBuffer()
+    const file = new File([new Uint8Array(bytes)], 'by-channel_2026-12-01_2026-12-05.xlsx')
+    const parsed = await parseReport(file, 'by-channel-hash')
+
+    expect(parsed.reportType).toBe('orderloop-channels')
+    expect(parsed.columns).toContain('Mobile App')
+    expect(parsed.columns).toContain('POS')
+    expect(parsed.rows).toHaveLength(1)
+    expect(parsed.rows[0].fields).toContain('Mobile App: 4')
+    expect(parsed.rows[0].fields).toContain('POS: 5')
+  })
+
   it('recognizes Zomato order rows from their labeled columns', async () => {
     const workbook = new ExcelJS.Workbook()
     const sheet = workbook.addWorksheet('Order Level')

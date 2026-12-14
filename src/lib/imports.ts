@@ -36,6 +36,7 @@ export type ParsedReport = {
   rows: ImportedRow[]
   warnings: string[]
   zomatoSummary?: ZomatoSettlementSummary
+  swiggyAdsPaise?: number | null
 }
 
 export type ZomatoSettlementSummary = {
@@ -577,6 +578,30 @@ export async function parseReport(file: File, hash: string): Promise<ParsedRepor
       .map((row) => makeRow(file.name, row, channelTable.headers, {
         reference: 'Item', amount: 'Total',
       }))
+    const platformTable = findTable(workbook, 'Item x Platform Quantity Matrix', ['Item', 'Total'])
+    if (platformTable) {
+      const byItem = new Map(rows.map((row) => [normalized(row.reference), row]))
+      for (const platformRow of nonEmptyDataRows(platformTable)) {
+        const item = valueAt(platformRow, platformTable.headers, 'Item')
+        if (!item) continue
+        const key = normalized(item)
+        const channelRow = byItem.get(key)
+        const platformFields = makeRow(file.name, platformRow, platformTable.headers, {
+          reference: 'Item', amount: 'Total',
+        })
+        if (channelRow) {
+          channelRow.fields.push(...platformFields.fields)
+        } else {
+          rows.push(platformFields)
+          byItem.set(key, platformFields)
+        }
+      }
+      const parsed = report(file, hash, 'orderloop-channels', channelTable, rows, overviewOutlet, [
+        'This is a report-period aggregate; it has no per-day values and is not included in daily sales totals.',
+      ], restaurantId)
+      parsed.columns = [...new Set([...channelTable.headers, ...platformTable.headers].filter(Boolean))]
+      return parsed
+    }
     warnings.push('This is a report-period aggregate; it has no per-day values and is not included in daily sales totals.')
     return report(file, hash, 'orderloop-channels', channelTable, rows, overviewOutlet, warnings, restaurantId)
   }
@@ -661,8 +686,11 @@ export async function parseReport(file: File, hash: string): Promise<ParsedRepor
         payout: 'Net Payout for Order', amount: 'Total Customer Paid', gst: 'GST Collected',
       }))
     warnings.push('This settlement workbook contains Swiggy and Toing order categories; they remain distinct in the preview.')
+    const swiggyAdsPaise = swiggyAdsAmount(workbook)
     warnings.push(swiggyAdsWarning(workbook))
-    return report(file, hash, 'swiggy-settlement', swiggyTable, rows, swiggyOutletFromSummary(workbook), warnings, restaurantId)
+    const parsed = report(file, hash, 'swiggy-settlement', swiggyTable, rows, swiggyOutletFromSummary(workbook), warnings, restaurantId)
+    parsed.swiggyAdsPaise = swiggyAdsPaise
+    return parsed
   }
 
   const sheetNames = workbook.worksheets.map((sheet) => sheet.name).join(', ') || 'none'

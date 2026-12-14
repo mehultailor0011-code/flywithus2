@@ -21,6 +21,7 @@ These columns were read from the workbooks supplied in the conversation. The att
 - **Item x Channel Quantity Matrix:** Item, Delivery, Swiggy, Dine-in (QSR), Toing, Takeaway, Zomato, Total.
 - **Item x Platform Quantity Matrix:** Item, Mobile App, POS, Total.
 - This is aggregated by item/channel and cannot safely assign items to individual bills.
+- The importer combines the channel and platform matrix columns by normalized item name. It is usable for selected-range channel quantities only when all expected Orderloop, Zomato, and Swiggy quantity columns are available; it still cannot provide daily quantities unless the report covers exactly one day.
 
 ## Orderloop: `cash-movement_2026-12-01_2026-12-05.xlsx`
 
