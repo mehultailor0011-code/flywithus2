@@ -16,7 +16,7 @@ import { channelFromRegister, mappedOutletForReport, parseMoneyToPaise, parseRep
 import type { OutletPlatformMapping, ParsedReport, ReportType } from './lib/imports'
 import { isWithinDateRange, overlapsDateRange } from './lib/dateRange'
 import type { DateRange } from './lib/dateRange'
-import FlyWithUsLoader from './components/FlyWithUsLoader'
+import FlyWithUsLoader, { FLY_WITH_US_LOADER_CYCLE_MS } from './components/FlyWithUsLoader'
 import {
   loadCloudCashInward,
   loadCloudManualFoodCosts,
@@ -42,7 +42,7 @@ const outlets = [
   'Maninagar', 'Ghodasar', 'Bapunagar', 'Nikol', 'Paldi',
 ]
 const screens: Screen[] = ['Dashboard', 'Uploads', 'Matching', 'Food cost', 'Expenses', 'Cash Inward', 'Tally', 'Settings']
-const AUTH_LOADER_MINIMUM_MS = 1000
+const AUTH_LOADER_MINIMUM_MS = FLY_WITH_US_LOADER_CYCLE_MS + 200
 
 function reportHasMappedOutlet(report: ParsedReport): boolean {
   const reportOutlet = report.outlet.toLowerCase().replace(/[^a-z0-9]/g, '')

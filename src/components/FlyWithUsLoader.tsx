@@ -36,7 +36,8 @@ const NAVY_LIGHT = "#1d4a9a";
 const ORANGE = "#ff8a00";
 const ORANGE_DEEP = "#f26a00";
 
-const LOOP_MS = 3800;
+export const FLY_WITH_US_LOADER_CYCLE_MS = 3800;
+const LOOP_MS = FLY_WITH_US_LOADER_CYCLE_MS;
 
 const clamp = (v: number) => Math.min(1, Math.max(0, v));
 const seg = (t: number, start: number, dur: number) => clamp((t - start) / dur);
