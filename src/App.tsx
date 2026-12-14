@@ -12,8 +12,10 @@ import {
 } from './lib/money'
 import { buildMatchReviewItems, matchDecisionKey, type MatchReviewDecision } from './lib/match'
 import { exportCsv } from './lib/exportCsv'
-import { channelFromRegister, mappedOutletForReport, parseMoneyToPaise, parseReport, reportLabel } from './lib/imports'
+import { channelFromRegister, mappedOutletForReport, parseMoneyToPaise, parseReport, reportLabel, sumImportedFieldPaise } from './lib/imports'
 import type { OutletPlatformMapping, ParsedReport, ReportType } from './lib/imports'
+import { isWithinDateRange, overlapsDateRange } from './lib/dateRange'
+import type { DateRange } from './lib/dateRange'
 import FlyWithUsLoader from './components/FlyWithUsLoader'
 import {
   loadCloudCashInward,
@@ -79,6 +81,10 @@ function App() {
   const [password, setPassword] = useState('')
   const [authError, setAuthError] = useState('')
   const [screen, setScreen] = useState<Screen>('Dashboard')
+  const [dateFrom, setDateFrom] = useState('2026-12-01')
+  const [dateTo, setDateTo] = useState('2026-12-13')
+  const [appliedDateRange, setAppliedDateRange] = useState<DateRange>({ from: '2026-12-01', to: '2026-12-13' })
+  const [dateFilterError, setDateFilterError] = useState('')
   const [savedImports, setSavedImports] = useState<ParsedReport[]>([])
   const [outletMappings, setOutletMappings] = useState<OutletPlatformMapping[]>([])
   const [matchDecisions, setMatchDecisions] = useState<Record<string, MatchReviewDecision>>({})
@@ -222,12 +228,34 @@ function App() {
   async function saveImports(reports: ParsedReport[]) {
     const hashes = new Set(savedImports.map((item) => item.hash))
     const additions = reports.filter((report) => !hashes.has(report.hash))
-    if (!additions.length) return { saved: 0, error: 'These files were already saved.' }
+    const reportSummaryUpdates = reports.filter((report) =>
+      report.zomatoSummary &&
+      savedImports.some((saved) =>
+        saved.hash === report.hash &&
+        saved.reportType === report.reportType &&
+        saved.outlet === report.outlet &&
+        !saved.zomatoSummary,
+      ),
+    )
+    const toSave = [...additions, ...reportSummaryUpdates]
+    if (!toSave.length) return { saved: 0, error: 'These files were already saved.' }
     if (!userId) return { saved: 0, error: 'Sign in to Supabase before saving reports.' }
     try {
-      await saveCloudReports(additions, userId)
-      setSavedImports((current) => [...current, ...additions])
-      return { saved: additions.length, error: '' }
+      await saveCloudReports(toSave, userId)
+      setSavedImports((current) => {
+        const next = [...current]
+        for (const report of toSave) {
+          const index = next.findIndex((saved) =>
+            saved.hash === report.hash &&
+            saved.reportType === report.reportType &&
+            saved.outlet === report.outlet,
+          )
+          if (index < 0) next.push(report)
+          else next[index] = report
+        }
+        return next
+      })
+      return { saved: toSave.length, error: '' }
     } catch (error) {
       console.error('Could not save reports in Supabase:', error)
       return { saved: 0, error: error instanceof Error ? error.message : 'Could not save reports to Supabase.' }
@@ -349,6 +377,15 @@ function App() {
     }
   }
 
+  function applyDateFilter() {
+    if (dateFrom && dateTo && dateFrom > dateTo) {
+      setDateFilterError('From date must be on or before To date.')
+      return
+    }
+    setDateFilterError('')
+    setAppliedDateRange({ from: dateFrom, to: dateTo })
+  }
+
   if (!authed) return <Login email={email} password={password} setEmail={setEmail} setPassword={setPassword} error={authError} login={login} demo={!supabase} />
 
   return (
@@ -359,11 +396,18 @@ function App() {
         <button className="logout" onClick={logout}>Sign out</button>
       </aside>
       <main>
-        <Topbar />
+        <Topbar
+          from={dateFrom}
+          to={dateTo}
+          error={dateFilterError}
+          onFromChange={setDateFrom}
+          onToChange={setDateTo}
+          onSearch={applyDateFilter}
+        />
         {dataLoading && <div className="storage-warning">Loading saved reports and cash inward from Supabase…</div>}
         {dataError && <div className="storage-warning">{dataError}</div>}
         {dataNotice && <div className="notice storage-warning">{dataNotice}</div>}
-        {screen === 'Dashboard' && <Dashboard imports={savedImports} />}
+        {screen === 'Dashboard' && <Dashboard imports={savedImports} dateRange={appliedDateRange} />}
         {screen === 'Uploads' && <Uploads imports={savedImports} outletMappings={outletMappings} onSave={saveImports} onRemoveSaved={removeSavedImport} disabled={dataLoading || Boolean(dataError)} />}
         {screen === 'Matching' && <Matching
           imports={savedImports}
@@ -409,12 +453,31 @@ function Login({ email, password, setEmail, setPassword, error, login, demo }: {
   )
 }
 
-function Topbar() {
+function Topbar({
+  from,
+  to,
+  error,
+  onFromChange,
+  onToChange,
+  onSearch,
+}: {
+  from: string
+  to: string
+  error: string
+  onFromChange: (value: string) => void
+  onToChange: (value: string) => void
+  onSearch: () => void
+}) {
   const [outlet, setOutlet] = useState('All outlets')
   return (
     <header className="topbar">
       <div><label>Outlet<select value={outlet} onChange={(event) => setOutlet(event.target.value)}><option>All outlets</option>{outlets.map((item) => <option key={item}>{item}</option>)}</select></label></div>
-      <div className="date-filter"><label>From<input type="date" defaultValue="2026-12-01" /></label><label>To<input type="date" defaultValue="2026-12-13" /></label></div>
+      <div className="date-filter">
+        <label>From<input aria-label="From date" type="date" value={from} onChange={(event) => onFromChange(event.target.value)} /></label>
+        <label>To<input aria-label="To date" type="date" value={to} onChange={(event) => onToChange(event.target.value)} /></label>
+        <button type="button" onClick={onSearch}>Search</button>
+        {error && <span className="warning-text" role="alert">{error}</span>}
+      </div>
     </header>
   )
 }
@@ -428,9 +491,10 @@ type DashboardDay = {
   missing: string[]
 }
 
-function Dashboard({ imports }: { imports: ParsedReport[] }) {
+function Dashboard({ imports, dateRange }: { imports: ParsedReport[]; dateRange: DateRange }) {
   const days = new Map<string, DashboardDay>()
   const coverage = new Map<string, Set<ReportType>>()
+  const zomatoRowsByDay = new Map<string, { date: string; outlet: string; rows: ParsedReport['rows'] }>()
 
   function ensureDay(date: string, outlet: string) {
     const key = `${date}|${outlet}`
@@ -463,7 +527,10 @@ function Dashboard({ imports }: { imports: ParsedReport[] }) {
       if (imported.reportType === 'orderloop-register' && channelFromRegister(row.channel) === 'direct') {
         day.direct += row.salesPaise ?? 0
       } else if (imported.reportType === 'zomato-settlement' && row.status.toLowerCase().includes('delivered')) {
-        day.zomato += row.payoutPaise ?? 0
+        const rowOutlet = row.outlet || outlet
+        const key = `${row.date}|${rowOutlet}`
+        if (!zomatoRowsByDay.has(key)) zomatoRowsByDay.set(key, { date: row.date, outlet: rowOutlet, rows: [] })
+        zomatoRowsByDay.get(key)!.rows.push(row)
       } else if (imported.reportType === 'swiggy-settlement' &&
         row.channel.toLowerCase() === 'swiggy' && row.status.toLowerCase() === 'delivered') {
         day.swiggy += row.payoutPaise ?? 0
@@ -471,7 +538,15 @@ function Dashboard({ imports }: { imports: ParsedReport[] }) {
     }
   }
 
-  const rows = [...days.values()].sort((a, b) => a.date.localeCompare(b.date) || a.outlet.localeCompare(b.outlet))
+  for (const { date, outlet, rows: zomatoRows } of zomatoRowsByDay.values()) {
+    const amount = sumImportedFieldPaise(zomatoRows, 'Order level Payout', (row) => row.payoutPaise)
+    const day = ensureDay(date, outlet)
+    day.zomato += amount ?? zomatoRows.reduce((total, row) => total + (row.payoutPaise ?? 0), 0)
+  }
+
+  const rows = [...days.values()]
+    .filter((row) => isWithinDateRange(row.date, dateRange))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.outlet.localeCompare(b.outlet))
   for (const row of rows) {
     const present = coverage.get(`${row.date}|${row.outlet}`) ?? new Set<ReportType>()
     if (!present.has('zomato-settlement')) row.missing.push('Zomato')
@@ -481,11 +556,16 @@ function Dashboard({ imports }: { imports: ParsedReport[] }) {
   const zomatoTotal = rows.reduce((sum, row) => sum + row.zomato, 0)
   const swiggyTotal = rows.reduce((sum, row) => sum + row.swiggy, 0)
   const pendingCount = rows.filter((row) => row.missing.length > 0).length
+  const zomatoReports = imports.filter((imported) =>
+    imported.reportType === 'zomato-settlement' &&
+    imported.zomatoSummary &&
+    overlapsDateRange(imported.periodStart, imported.periodEnd, dateRange),
+  )
   const exportRows = rows.map((row) => ({
     Date: row.date,
     Outlet: row.outlet,
     'Direct sales ex-GST': formatPaise(row.direct),
-    'Zomato net payout': formatPaise(row.zomato),
+    'Zomato order-level payout': formatPaise(row.zomato),
     'Swiggy net payout': formatPaise(row.swiggy),
     'Final profit': 'Not calculated',
     Status: row.missing.length ? `Pending platform data: ${row.missing.join(', ')}` : 'Incomplete: food cost and expenses not imported',
@@ -493,15 +573,33 @@ function Dashboard({ imports }: { imports: ParsedReport[] }) {
 
   return (
     <section>
-      <div className="page-heading"><div><h1>Dashboard</h1><p>Day-wise totals from saved reports</p></div>{rows.length > 0 && <button onClick={() => exportCsv('pnl.csv', exportRows)}>Export CSV</button>}</div>
+      <div className="page-heading"><div><h1>Dashboard</h1><p>Showing {dateRange.from || 'any date'} to {dateRange.to || 'any date'}</p></div>{rows.length > 0 && <button onClick={() => exportCsv('pnl.csv', exportRows)}>Export CSV</button>}</div>
       <p className="data-note">Final profit is withheld until food cost and expense data are available. Platform reports can be added later; saved dates will update automatically.</p>
       <div className="cards">
         <Card title="Direct sales ex-GST" value={formatPaise(directTotal)} />
-        <Card title="Zomato net payout" value={formatPaise(zomatoTotal)} />
+        <Card title="Zomato order-level payout" value={formatPaise(zomatoTotal)} />
         <Card title="Swiggy net payout" value={formatPaise(swiggyTotal)} />
         <Card title="Pending platform days" value={String(pendingCount)} accent />
       </div>
-      <div className="table-card"><table><thead><tr><th>Date</th><th>Outlet</th><th>Direct sales ex-GST</th><th>Zomato net payout</th><th>Swiggy net payout</th><th>Food cost</th><th>Expenses</th><th>Final profit</th><th>Status</th></tr></thead>
+      <div className="table-card">
+        <h2>Zomato settlement totals</h2>
+        <p className="data-note">Report-period amounts are shown in full when the report overlaps the selected dates; they are not split across days.</p>
+        <table><thead><tr><th>Report period</th><th>Outlet</th><th>Net order value</th><th>Subtotal (items total)</th><th>Net payout</th><th>Deductions (subtotal - payout)</th></tr></thead>
+          <tbody>{zomatoReports.map((item) => {
+            const summary = item.zomatoSummary!
+            return <tr key={item.hash}>
+              <td>{item.periodStart ?? '—'} to {item.periodEnd ?? '—'}</td>
+              <td>{item.outlet}</td>
+              <td>{formatPaise(summary.netOrderValuePaise)}</td>
+              <td>{formatPaise(summary.subtotalPaise)}</td>
+              <td>{formatPaise(summary.netPayoutPaise)}</td>
+              <td>{formatPaise(summary.subtotalPaise - summary.netPayoutPaise)}</td>
+            </tr>
+          })}</tbody>
+        </table>
+        {zomatoReports.length === 0 && <p>No Zomato settlement totals found for this date range.</p>}
+      </div>
+      <div className="table-card"><table><thead><tr><th>Date</th><th>Outlet</th><th>Direct sales ex-GST</th><th>Zomato order-level payout</th><th>Swiggy net payout</th><th>Food cost</th><th>Expenses</th><th>Final profit</th><th>Status</th></tr></thead>
         <tbody>{rows.map((row) => <tr key={`${row.date}-${row.outlet}`}><td>{row.date}</td><td>{row.outlet}</td><td>{formatPaise(row.direct)}</td><td>{formatPaise(row.zomato)}</td><td>{formatPaise(row.swiggy)}</td><td>—</td><td>—</td><td className="strong">—</td><td><span className="badge pending">{row.missing.length ? `Pending: ${row.missing.join(', ')}` : 'Incomplete: food cost / expenses'}</span></td></tr>)}</tbody>
       </table></div>
       {rows.length === 0 && <div className="empty-state">No saved report data yet. Open Uploads, add one or more reports, review the extracted rows, then save. You do not need to upload every report at once.</div>}

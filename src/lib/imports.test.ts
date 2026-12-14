@@ -40,12 +40,39 @@ describe('report imports', () => {
       salesPaise: 50000,
       payoutPaise: 40000,
     })
+    expect(report.zomatoSummary).toBeUndefined()
+    expect(report.warnings).toContain('A report-period net payout could not be calculated because required delivered-order or adjustment details are missing.')
     expect(mappedOutletForReport(report, [{
       outlet: 'Prahladnagar',
       orderloopId: '277',
       zomatoResId: '19711677',
       swiggyRid: '381585',
     }])).toBe('Prahladnagar')
+  })
+
+  it('calculates report-period Zomato payout after applying labeled report-level adjustments', async () => {
+    const workbook = new ExcelJS.Workbook()
+    const orderLevel = workbook.addWorksheet('Order Level')
+    orderLevel.addRow([
+      'Order ID', 'Order Date', 'Order status (Delivered/ Cancelled/ Rejected)',
+      'Subtotal (items total)', 'Net order value', 'Order level Payout',
+    ])
+    orderLevel.addRow(['12345', '2026-12-01', 'DELIVERED', 46485, 43474.42, 29670.35])
+
+    const adjustments = workbook.addWorksheet('Addition Deductions Details')
+    adjustments.addRow(['Type', 'Total amount'])
+    adjustments.addRow(['Total Ads & miscellaneous services', 8706.11])
+
+    const bytes = await workbook.xlsx.writeBuffer()
+    const file = new File([new Uint8Array(bytes)], 'Zomato_Settlement_Report_2026-12-01.xlsx')
+    const report = await parseReport(file, 'hash')
+
+    expect(report.zomatoSummary).toEqual({
+      subtotalPaise: 4648500,
+      netOrderValuePaise: 4347442,
+      netPayoutPaise: 2096424,
+    })
+    expect(report.zomatoSummary!.subtotalPaise - report.zomatoSummary!.netPayoutPaise).toBe(2552076)
   })
 
   it('recognizes Zomato order sheets when optional columns differ or are absent', async () => {

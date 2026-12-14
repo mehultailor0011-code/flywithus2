@@ -35,6 +35,13 @@ export type ParsedReport = {
   columns: string[]
   rows: ImportedRow[]
   warnings: string[]
+  zomatoSummary?: ZomatoSettlementSummary
+}
+
+export type ZomatoSettlementSummary = {
+  subtotalPaise: number
+  netOrderValuePaise: number
+  netPayoutPaise: number
 }
 
 export type OutletPlatformMapping = {
@@ -324,6 +331,95 @@ function swiggyAdsWarning(workbook: ExcelJS.Workbook): string {
   return `The report lists ₹${(amount / 100).toFixed(2)} for Growth Investment in Ads separately; it is not included in the order-level payout values.`
 }
 
+function zomatoAdjustmentTotal(workbook: ExcelJS.Workbook, label: string): number {
+  const sheet = workbook.worksheets.find((worksheet) =>
+    normalized(worksheet.name).includes('addition deductions details'),
+  )
+  if (!sheet) return 0
+
+  let amountColumn = 0
+  for (let rowNumber = 1; rowNumber <= sheet.rowCount; rowNumber += 1) {
+    const row = sheet.getRow(rowNumber)
+    const values = Array.from({ length: row.cellCount }, (_, index) =>
+      normalized(cellText(row.getCell(index + 1).value)),
+    )
+    if (values.includes('total amount')) amountColumn = values.indexOf('total amount') + 1
+
+    const isTargetTotal = values.includes(normalized(label))
+    if (isTargetTotal && amountColumn) {
+      return parseMoneyToPaise(cellText(row.getCell(amountColumn).value)) ?? 0
+    }
+  }
+  return 0
+}
+
+function moneyToMilliRupees(input: string): bigint | null {
+  const cleaned = input.replace(/[₹,\s]/g, '').replace(/[^\d.-]/g, '')
+  const match = cleaned.match(/^(-?)(\d+)(?:\.(\d+))?$/)
+  if (!match) return null
+  const fractional = match[3] ?? ''
+  let mills = BigInt(fractional.slice(0, 3).padEnd(3, '0'))
+  if (Number(fractional[3] ?? '0') >= 5) mills += 1n
+  const rupeesInMills = BigInt(match[2]) * 1000n + mills
+  return match[1] === '-' ? -rupeesInMills : rupeesInMills
+}
+
+function milliRupeesToPaise(value: bigint): number | null {
+  const absolute = value < 0n ? -value : value
+  const roundedPaise = (absolute + 5n) / 10n
+  const paise = value < 0n ? -roundedPaise : roundedPaise
+  const result = Number(paise)
+  return Number.isSafeInteger(result) ? result : null
+}
+
+export function sumImportedFieldPaise(
+  rows: ImportedRow[],
+  label: string,
+  fallback: (row: ImportedRow) => number | null,
+): number | null {
+  let sum = 0n
+  for (const row of rows) {
+    const raw = storedField(row.fields, label)
+    if (raw) {
+      const mills = moneyToMilliRupees(raw)
+      if (mills === null) return null
+      sum += mills
+    } else {
+      const paise = fallback(row)
+      if (paise === null) return null
+      sum += BigInt(paise) * 10n
+    }
+  }
+  return milliRupeesToPaise(sum)
+}
+
+function zomatoSettlementSummary(workbook: ExcelJS.Workbook, rows: ImportedRow[]): ZomatoSettlementSummary | undefined {
+  const deliveredRows = rows.filter((row) => row.status.trim().toLowerCase() === 'delivered')
+  const hasAdjustmentsSheet = workbook.worksheets.some((worksheet) =>
+    normalized(worksheet.name).includes('addition deductions details'),
+  )
+  if (!deliveredRows.length || deliveredRows.some((row) =>
+    row.salesPaise === null || row.amountPaise === null || row.payoutPaise === null,
+  ) || !hasAdjustmentsSheet) return undefined
+
+  const subtotalPaise = sumImportedFieldPaise(deliveredRows, 'Subtotal (items total)', (row) => row.amountPaise)
+  const netOrderValuePaise = sumImportedFieldPaise(deliveredRows, 'Net order value', (row) => row.salesPaise)
+  const orderLevelPayoutPaise = sumImportedFieldPaise(deliveredRows, 'Order level Payout', (row) => row.payoutPaise)
+  if (subtotalPaise === null || netOrderValuePaise === null || orderLevelPayoutPaise === null) return undefined
+  const additionsPaise = zomatoAdjustmentTotal(workbook, 'Total Additions')
+  const adsPaise = zomatoAdjustmentTotal(workbook, 'Total Ads & miscellaneous services')
+  const hyperpurePaise = zomatoAdjustmentTotal(workbook, 'Total Hyperpure')
+  const previousAdjustmentsPaise = zomatoAdjustmentTotal(workbook, 'Total adjustments from previous weeks')
+  const otherDeductionsPaise = zomatoAdjustmentTotal(workbook, 'Total deductions')
+
+  return {
+    subtotalPaise,
+    netOrderValuePaise,
+    netPayoutPaise: orderLevelPayoutPaise + additionsPaise - adsPaise -
+      hyperpurePaise - previousAdjustmentsPaise - otherDeductionsPaise,
+  }
+}
+
 function makeRow(
   fileName: string,
   row: ExcelJS.Row,
@@ -542,7 +638,14 @@ export async function parseReport(file: File, hash: string): Promise<ParsedRepor
     if (!payout) warnings.push('No Order level Payout column was found.')
     if (!gst) warnings.push('No Total GST collected column was found.')
     warnings.push('The supplied Zomato Summary contains #REF! values; this preview uses Order Level data instead.')
-    return report(file, hash, 'zomato-settlement', zomatoTable, rows, outlet ? '' : summaryValue(workbook, 'Res Name'), warnings, restaurantId)
+    const parsed = report(file, hash, 'zomato-settlement', zomatoTable, rows, outlet ? '' : summaryValue(workbook, 'Res Name'), warnings, restaurantId)
+    parsed.zomatoSummary = zomatoSettlementSummary(workbook, rows)
+    if (parsed.zomatoSummary) {
+      warnings.push('Net payout includes report-level additions and deductions; those adjustments are not allocated to individual days.')
+    } else {
+      warnings.push('A report-period net payout could not be calculated because required delivered-order or adjustment details are missing.')
+    }
+    return parsed
   }
 
   const swiggyTable = findTable(workbook, 'Order Level', [

@@ -1,7 +1,8 @@
 # Import and MVP Assumptions
 
 - The supplied report snapshots were used to document report structures; the workbook binaries are not stored in the repository as fixtures.
-- Zomato's supplied summary contains `#REF!` and zero payout values. Use the Order Level sheet and labelled Payout Breakup rows instead of those summary values.
+- Zomato's supplied Summary contains `#REF!`; derive report totals from delivered Order Level rows and labelled totals in Addition Deductions Details. The report's order-level payouts are adjusted by additions, Ads/miscellaneous services, Hyperpure, previous-week adjustments, and other deductions to get report-period net payout.
+- Zomato report-period net payout deductions cannot be apportioned to individual days without a day-wise adjustment source. The dashboard keeps daily order-level payout separate and shows report-period settlement totals as full-period amounts when their report dates overlap the selected range.
 - Zomato Order Level provides platform order IDs, datetimes, restaurant ID, delivered status, item subtotal, customer net order value, and order payout.
 - The Swiggy annexure contains both Swiggy and Toing as distinct order categories and payout totals. Keep them distinct until Toing's reporting treatment is confirmed.
 - For Swiggy, use the requested mapping: `Item Total` is the net-order value and `Total Customer Paid` is the subtotal/item-total value. This user-provided mapping takes precedence over the workbook glossary's generic definitions.
