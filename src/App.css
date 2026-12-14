@@ -21,6 +21,7 @@ section { padding:28px; }
 .page-heading button, form button, .small { border:0; background:var(--brand-orange); color:white; border-radius:6px; padding:9px 13px; }
 .page-heading button:hover, form button:hover, .small:hover { background:var(--brand-orange-deep); }
 .cards { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; margin-bottom:18px; }
+.card-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; margin-bottom:18px; }
 .card { background:white; border:1px solid #e5e7eb; border-radius:9px; padding:18px; display:flex; flex-direction:column; gap:8px; }
 .card span { color:#6b7280; font-size:13px; }
 .card strong { font-size:22px; }
@@ -103,5 +104,5 @@ th, td { padding:11px 9px; border-bottom:1px solid #edf0f2; white-space:nowrap; 
 .saved-import { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:12px 0; border-top:1px solid #edf0f2; }
 .saved-import>div { display:flex; flex-direction:column; gap:4px; }.saved-import span { color:#6b7280; font-size:13px; }
 .page-heading button:disabled { cursor:not-allowed; opacity:.5; }
-@media(max-width:900px){.app{grid-template-columns:180px 1fr}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}.upload-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.settings-grid{grid-template-columns:1fr}}
-@media(max-width:680px){.app{display:block}aside{height:auto;position:static}.brand{padding-bottom:10px}nav{display:grid;grid-template-columns:repeat(2,1fr)}.logout{margin-top:12px}.topbar{height:auto;padding:12px;align-items:flex-start;flex-direction:column;gap:12px}.date-filter{width:100%;align-items:flex-end}.date-filter input{max-width:145px}section{padding:16px}.cards,.upload-grid,.tally-grid{grid-template-columns:1fr}.page-heading{align-items:flex-start}.page-heading button{margin-left:auto}}
+@media(max-width:900px){.app{grid-template-columns:180px 1fr}.cards,.card-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.upload-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.settings-grid{grid-template-columns:1fr}}
+@media(max-width:680px){.app{display:block}aside{height:auto;position:static}.brand{padding-bottom:10px}nav{display:grid;grid-template-columns:repeat(2,1fr)}.logout{margin-top:12px}.topbar{height:auto;padding:12px;align-items:flex-start;flex-direction:column;gap:12px}.date-filter{width:100%;align-items:flex-end}.date-filter input{max-width:145px}section{padding:16px}.cards,.card-grid,.upload-grid,.tally-grid{grid-template-columns:1fr}.page-heading{align-items:flex-start}.page-heading button{margin-left:auto}}
