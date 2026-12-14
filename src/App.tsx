@@ -76,6 +76,7 @@ function cashInwardKey(date: string, outlet: string): string {
 
 function App() {
   const [authed, setAuthed] = useState(false)
+  const [authLoading, setAuthLoading] = useState(Boolean(supabase))
   const [userId, setUserId] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -97,13 +98,22 @@ function App() {
   useEffect(() => {
     if (!supabase) return
     let active = true
-    supabase.auth.getSession().then(({ data, error }) => {
-      if (!active) return
-      if (error) setAuthError(error.message)
-      setUserId(data.session?.user.id ?? '')
-      setAuthed(Boolean(data.session))
-      setDataLoading(Boolean(data.session))
-    })
+    void supabase.auth.getSession()
+      .then(({ data, error }) => {
+        if (!active) return
+        if (error) setAuthError(error.message)
+        setUserId(data.session?.user.id ?? '')
+        setAuthed(Boolean(data.session))
+        setDataLoading(Boolean(data.session))
+      })
+      .catch((error: unknown) => {
+        if (!active) return
+        console.error('Could not restore the Supabase session:', error)
+        setAuthError(error instanceof Error ? error.message : 'Could not verify your session. Please sign in again.')
+      })
+      .finally(() => {
+        if (active) setAuthLoading(false)
+      })
     const { data } = supabase.auth.onAuthStateChange((_event, session) => {
       setUserId(session?.user.id ?? '')
       setAuthed(Boolean(session))
@@ -386,6 +396,7 @@ function App() {
     setAppliedDateRange({ from: dateFrom, to: dateTo })
   }
 
+  if (authLoading) return <FlyWithUsLoader label="Checking your session" />
   if (!authed) return <Login email={email} password={password} setEmail={setEmail} setPassword={setPassword} error={authError} login={login} demo={!supabase} />
 
   return (
