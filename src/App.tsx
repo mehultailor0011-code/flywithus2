@@ -42,6 +42,7 @@ const outlets = [
   'Maninagar', 'Ghodasar', 'Bapunagar', 'Nikol', 'Paldi',
 ]
 const screens: Screen[] = ['Dashboard', 'Uploads', 'Matching', 'Food cost', 'Expenses', 'Cash Inward', 'Tally', 'Settings']
+const AUTH_LOADER_MINIMUM_MS = 1000
 
 function reportHasMappedOutlet(report: ParsedReport): boolean {
   const reportOutlet = report.outlet.toLowerCase().replace(/[^a-z0-9]/g, '')
@@ -98,6 +99,8 @@ function App() {
   useEffect(() => {
     if (!supabase) return
     let active = true
+    let loaderTimeout: number | undefined
+    const loadingStartedAt = Date.now()
     void supabase.auth.getSession()
       .then(({ data, error }) => {
         if (!active) return
@@ -112,7 +115,11 @@ function App() {
         setAuthError(error instanceof Error ? error.message : 'Could not verify your session. Please sign in again.')
       })
       .finally(() => {
-        if (active) setAuthLoading(false)
+        if (!active) return
+        const remaining = Math.max(0, AUTH_LOADER_MINIMUM_MS - (Date.now() - loadingStartedAt))
+        loaderTimeout = window.setTimeout(() => {
+          if (active) setAuthLoading(false)
+        }, remaining)
       })
     const { data } = supabase.auth.onAuthStateChange((_event, session) => {
       setUserId(session?.user.id ?? '')
@@ -130,6 +137,7 @@ function App() {
     })
     return () => {
       active = false
+      if (loaderTimeout !== undefined) window.clearTimeout(loaderTimeout)
       data.subscription.unsubscribe()
     }
   }, [])
